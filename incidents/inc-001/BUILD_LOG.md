@@ -93,7 +93,62 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
 - **Converter?** Yes, as a default ("enable the telemetry the postmortem
   recommends"), with a difficulty knob.
 
+### G6. Connection pool, timeouts and probes
+- **Source says:** API requests timed out; no pool details.
+- **Chose:** psycopg_pool with 10 connections per replica, 2 replicas, a 3 s
+  wait for a connection (then 503), no statement_timeout (Postgres default), client
+  timeout 5 s. Readiness and liveness check only the process, not the database.
+- **Why:** 10 per replica is psycopg_pool's common sizing and keeps 20 app
+  connections well under max_connections=100. No statement_timeout matches the
+  default and the source's symptom (queries hang, not fail). A database-backed
+  readiness probe would pull every replica out of the Service at once and
+  change the symptom to "connection refused"; that is a different incident.
+- **Tag:** invention (values), inference (that the pool fills: every request
+  holds a connection while queued on the lock).
+- **Verified:** first fast run 2026-12-25: 33 lock waiters, every API backend
+  `wait_event_type=Lock` blocked by the ALTER, 451/451 probe requests 503 at
+  ~3.0 s (pool timeout), `db_pool_requests_waiting > 0`.
+- **Converter?** Yes, with defaults: "real pool library, default timeouts".
+
+### G7. Retrying migration
+- **Source says:** nothing about retries.
+- **Chose:** the release pipeline runs migrations as a Kubernetes Job with
+  `backoffLimit: 6` (invention, requested). The runner exits 1 on any
+  database error, so a cancelled ALTER is retried after the Job controller's
+  backoff (10 s, then doubling).
+- **Why:** this is the default way Helm hooks and CD pipelines run migrations; the
+  backoff schedule is Kubernetes' own, not ours.
+- **Tag:** invention.
+- **Converter?** Yes, as a template ("migration = Job with retries").
+
+### G8. Deleting the migration Job does not clear the queue (in-cluster)
+- **Found:** fast run 2026-12-25 (`negative/delete-job-only.sh`):
+  `kubectl delete job --cascade=foreground` took 31 s. The Python runner is PID
+  1 in its container and has no SIGTERM handler, so the kernel ignores SIGTERM
+  and the kubelet SIGKILLs it after the 30 s grace period. After deletion the
+  backend (pid 325) stayed `active / Lock` for 15+ s of observation, with 33
+  lock waiters. This matches spike G4.
+- **Consequence:** `delete-job-only` is a realistic wrong fix and is in
+  `negative/`; valid fixes must also end the database session.
+- **Tag:** inference, verified by running.
+- **Converter?** No, it needed an experiment, though a converter could learn
+  the rule "check whether killing a client releases server-side state".
+
+### G9. Monitoring is caught in the same queue
+- **Found:** postgres_exporter's `pg_stat_user_tables` query (which takes
+  AccessShare on every user table) queued behind the ALTER. Database metrics
+  go stale exactly when they are needed.
+- **Chose:** keep it. It's real behaviour and a realistic misleading symptom.
+- **Tag:** inference, observed.
+- **Converter?** No; emergent.
+
 ## Failed approaches
+
+- `kind load docker-image` of the public images failed with "content digest …
+  not found". Docker 29's containerd image store keeps only one platform of a
+  multi-platform image, and kind imports with `--all-platforms`. Fixed by side-loading only
+  our single-platform builds and letting the node pull public images by
+  pinned tag.
 
 - First spike script used a zsh variable holding a command; zsh does not
   word-split it, so every psql call failed. Rewrote as a bash function. No result

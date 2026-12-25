@@ -65,7 +65,9 @@ def main() -> int:
             if start <= hi:
                 time.sleep(PAUSE)
         conn.execute(
-            "UPDATE statement_runs SET status = 'complete', finished_at = now() WHERE run_id = %s",
+            # clock_timestamp(), not now(): now() is the transaction's start time.
+            "UPDATE statement_runs SET status = 'complete', finished_at = clock_timestamp()"
+            " WHERE run_id = %s",
             (run_id,),
         )
         conn.commit()

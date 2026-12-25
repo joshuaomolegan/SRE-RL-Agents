@@ -153,10 +153,6 @@ def build_images() -> None:
     sh(["docker", "build", "-q", "-t", "billing:1.5.0", str(app)], timeout=900)
     sh(["docker", "build", "-q", "-t", OPS_IMAGE, str(ROOT / "environment" / "ops")],
        timeout=900)
-    for img in EXTERNAL_IMAGES:
-        if sh(["docker", "image", "inspect", img], check=False).returncode != 0:
-            log(f"pulling {img}")
-            sh(["docker", "pull", "-q", img], timeout=900)
 
 
 def start_ops_box(state: dict[str, Any]) -> None:
@@ -237,8 +233,11 @@ def step_setup(args: argparse.Namespace) -> int:
         "--config", str(ROOT / "environment" / "kind-config.yaml"),
         "--kubeconfig", str(KUBECONFIG), "--wait", "180s"], timeout=400)
     log("loading images into the node")
-    sh(["kind", "load", "docker-image", "--name", CLUSTER, "billing:1.4.0", "billing:1.5.0",
-        *EXTERNAL_IMAGES], timeout=900)
+    # Only our single-platform builds are side-loaded. Public images are pulled by
+    # the node from their registries: `kind load` fails on multi-platform images
+    # from Docker's containerd image store ("content digest ... not found").
+    sh(["kind", "load", "docker-image", "--name", CLUSTER, "billing:1.4.0", "billing:1.5.0"],
+       timeout=900)
 
     manifests = ROOT / "environment" / "manifests"
     apply(manifests / "00-namespace.yaml")
