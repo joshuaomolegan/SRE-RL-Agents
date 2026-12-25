@@ -123,5 +123,5 @@ uv run pytest && uv run ruff check .
 ```
 
 Tested so far (fast profile, once): setup, check-healthy, trigger, check-symptoms, fix, grade, teardown, pytest, ruff.
-Written but **not yet validated**: `leak-check`, `validate-repro --runs N`, `validate-scenarios [names]`.
+Written but **not yet validated**: `shell`, `leak-check`, `validate-repro --runs N`, `validate-scenarios [names]`.
 Long validation needs the machine awake on AC power, or the remote VM: see `infra/remote/README.md` (also not yet run against a real cloud account).
