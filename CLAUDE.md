@@ -106,4 +106,22 @@ Also log failed approaches and any point that needed human judgement.
 
 ## Commands
 
-None yet. Add setup, run, grade, validate and teardown commands here once they exist and have been tested.
+Run from the repo root. `uv sync` once first. State and raw results go to `runs/` (git-ignored).
+
+Incident 1 (`inc-001`). Each step runs on its own; exit 0 = pass, 1 = task fail, 2 = infra error, 3 = fault did not reproduce.
+
+```bash
+uv run python incidents/inc-001/run.py setup --profile fast   # or standard (default)
+uv run python incidents/inc-001/run.py check-healthy
+uv run python incidents/inc-001/run.py trigger                # waits for the scheduled time; --now to skip
+uv run python incidents/inc-001/run.py check-symptoms
+uv run python incidents/inc-001/run.py shell                  # responder's shell (oncall container)
+uv run python incidents/inc-001/run.py fix <scenario>         # scripted fix, e.g. reference, delete-job-only
+uv run python incidents/inc-001/run.py grade
+uv run python incidents/inc-001/run.py teardown [--images]    # --images also removes images we built
+uv run pytest && uv run ruff check .
+```
+
+Tested so far (fast profile, once): setup, check-healthy, trigger, check-symptoms, fix, grade, teardown, pytest, ruff.
+Written but **not yet validated**: `leak-check`, `validate-repro --runs N`, `validate-scenarios [names]`.
+Long validation needs the machine awake on AC power, or the remote VM: see `infra/remote/README.md` (also not yet run against a real cloud account).

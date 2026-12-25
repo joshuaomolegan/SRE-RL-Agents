@@ -496,13 +496,25 @@ def step_leak_check(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- validation
 
 
+HOST_SUSPEND_TOLERANCE_S = 10.0
+
+
 def _run_step(fn: Callable[[argparse.Namespace], int], ns: argparse.Namespace) -> tuple[str, Any]:
+    # On macOS the monotonic clock stops while the machine sleeps but the wall
+    # clock does not. A gap means the host (and the Docker VM) was suspended
+    # mid-step, so timings and results from this step cannot be trusted.
+    wall0, mono0 = time.time(), time.monotonic()
     try:
-        return "ok", fn(ns)
+        status, detail = "ok", fn(ns)
     except InfraError as e:
-        return "infra_error", str(e)
+        status, detail = "infra_error", str(e)
     except ReproFailure as e:
-        return "repro_failure", str(e)
+        status, detail = "repro_failure", str(e)
+    gap = (time.time() - wall0) - (time.monotonic() - mono0)
+    if gap > HOST_SUSPEND_TOLERANCE_S:
+        return "infra_error", (f"host suspended for ~{gap:.0f}s during step "
+                               f"(was: {status}: {detail})")
+    return status, detail
 
 
 def step_validate_repro(args: argparse.Namespace) -> int:

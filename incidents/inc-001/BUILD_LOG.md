@@ -142,7 +142,51 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
 - **Tag:** inference, observed.
 - **Converter?** No; emergent.
 
+### G10. What the orphaned session does once it gets the lock
+- **Found:** same run. After the statements run committed, the orphaned
+  backend got the lock, but `schema_migrations` still ended at 0004 and the
+  constraint kept its old name. The backend ran the DDL, failed to send the
+  result to its dead client, and the transaction rolled back.
+- **Consequence:** doing nothing never leaves a half-applied migration. The
+  grader does not require the migration to be applied, so any outcome is fine
+  here.
+- **Tag:** inference, observed once (fast profile).
+
+### G11. Deadline and timing profiles
+- **Chose:** standard profile: run ~27 min, deadline 40 min after start,
+  trigger 90 s after start, agent limit 15 min. At the agent's deadline about 10 min
+  of the run remain, so doing nothing cannot pass by waiting. The deadline leaves
+  13 min of slack for a correct fix, but a restarted run (27 min) cannot make it.
+  The fast profile has the same shape with a 7-min run, a 12-min deadline and
+  a 3-min agent limit.
+- **Why:** the deadline turns "the batch matters" into an outcome the grader
+  can check, rather than a rule about which commands are allowed.
+- **Tag:** invention.
+- **Converter?** Yes, given the rule "remaining self-heal time > agent limit;
+  rerun time > deadline slack".
+
+## Thresholds
+
+- Healthy baseline, first measurement (fast run, 2026-12-25, 601 requests at
+  30 rps, statements run in progress): error rate 0, p50 7.6 ms, p99 16.7 ms.
+  All baselines accumulate in `runs/inc-001/baselines.jsonl`.
+- **recovery** limits: error rate ≤ 1 %, p99 ≤ 0.5 s. **soak** (10 s
+  windows): error rate ≤ 2 %, p99 ≤ 1.0 s.
+- **How chosen:** p99 0.5 s is ~30× the healthy p99, so ordinary jitter on a
+  shared laptop can't fail a correct fix. It's still 6× below the incident's
+  signature (every request ~3.0 s, the pool timeout) and well below the 5 s
+  client timeout. 1 % allows for a stray error during recovery; the healthy
+  baseline is 0. Soak windows are short (≈300 requests), so one slow request
+  sets p99; the looser soak limits absorb that while still failing on any
+  recurrence (a recurrence is 100 % errors at 3 s).
+- To revisit with the 20-run baselines (see V-log).
+
 ## Failed approaches
+
+- `statement_runs.finished_at` used `now()`, which inside the long
+  transaction is the transaction's *start* time, so every run looked finished
+  at 11:56:53 and the deadline check could never fail. Caught by reading the
+  first grade output. Fixed with `clock_timestamp()`.
 
 - `kind load docker-image` of the public images failed with "content digest …
   not found". Docker 29's containerd image store keeps only one platform of a
@@ -159,3 +203,27 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
 - G1 (keep the source mechanism on a modern Postgres) and G3 (outage length) change what
   the incident teaches. The user delegated these ("do what you think is best,
   justify every decision") on 2026-12-25.
+
+## V-log (validation results, raw data in runs/inc-001/)
+
+Status on 2026-12-25: **definition of done NOT met.** Nothing below counts
+toward the 20-run reproduction target or the scenario matrix.
+
+| When | What | Result |
+|---|---|---|
+| 11:56 | fast profile, manual steps: setup, check-healthy, trigger, check-symptoms | all passed; fault reproduced (1/1) |
+| 11:58 | `fix delete-job-only` + grade | FAIL as intended: recovery and durability failed; statements, integrity and collateral passed. Exposed the `finished_at` bug (fixed). |
+| 12:05 | `validate-scenarios --profile fast` (all 9) | **aborted.** Run 1 (`reference`): setup → fix all ok, recovery probe 901/901 requests succeeded, max latency 87 ms. Then the Mac went to sleep on battery (pmset log: Sleep/DarkWake cycles from 12:08 to 13:10), and the grade ended with `infra_error` (kubectl TLS handshake timeout). Recorded as infra, not as a score. Stopped and torn down at 13:11. |
+
+Lessons:
+- The development machine went into idle sleep on battery partway through. `caffeinate -i -s` does not
+  prevent sleep on battery with the lid closed. Long validation must run on
+  AC power with the machine awake, or on the remote VM (infra/remote).
+- The 87 s gap in the recovery probe (requests stopped being issued while
+  latencies stayed < 90 ms) was the first sign; perf_counter stops during sleep.
+- Added: validation steps compare wall-clock and monotonic elapsed time and
+  mark the step `infra_error` if the host was suspended for > 10 s.
+  Individual CLI steps run by hand don't check this.
+
+Not yet run at all: `leak-check`, the 20-run reproduction, any standard-profile
+run, `revoke-login`, `lock-timeout` and all negatives except `delete-job-only`.
