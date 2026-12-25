@@ -1,0 +1,11 @@
+.DS_Store
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+runs/
+infra/remote/terraform/*/.terraform/
+infra/remote/terraform/*/terraform.tfstate*
+infra/remote/terraform/*/.terraform.lock.hcl
+infra/remote/.remote-env

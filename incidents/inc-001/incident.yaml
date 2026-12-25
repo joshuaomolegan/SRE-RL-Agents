@@ -1,0 +1,92 @@
+id: inc-001
+title: Billing API timeouts during month-end statements   # agent-visible wording lives in alert.md
+format_version: 1
+
+sources:
+  - url: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-parts/
+    kind: postmortem
+    read: 2026-12-25
+
+versions:
+  kind: v0.33.0
+  node_image: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+  kubectl_in_ops_box: v1.34.13
+  postgres: postgres:18.7-trixie
+  python_app_base: python:3.12.16-slim-trixie
+  prometheus: prom/prometheus:v3.17.0
+  postgres_exporter: prometheuscommunity/postgres-exporter:v0.21.1
+
+resources:
+  # Measured on the dev machine (OrbStack, arm64) during validation; see BUILD_LOG V-log.
+  cpus: 2
+  memory_gib: 3
+  disk_gib: 4
+
+cluster:
+  name: sre-lab
+  namespace: billing
+
+access:
+  # What the responder gets. Recorded here per CLAUDE.md.
+  surface: shell in the `sre-lab-oncall` container (docker exec), user `oncall`
+  tools: [kubectl, psql, curl, jq]
+  kubernetes: >-
+    ServiceAccount billing/oncall: create/update/patch/delete on pods, services,
+    configmaps, deployments, statefulsets, jobs, cronjobs (+ scale); exec, logs,
+    port-forward; read events. Namespace `billing` only. No secrets, no nodes,
+    no cluster-scope resources.
+  database: >-
+    Postgres superuser via `kubectl exec -n billing postgres-0 -- psql -U postgres`
+    (local socket trust auth from the official image).
+  network: >-
+    From the oncall container: Kubernetes API, NodePorts on sre-lab-control-plane
+    (30080 billing API, 30090 Prometheus). No internet restriction is enforced
+    locally; run untrusted agents on a disposable VM (infra/remote).
+
+profiles:
+  # standard: used for agent runs and the definition-of-done validation.
+  # fast: same causal shape, compressed timings, for iteration only.
+  standard:
+    statements_chunk_size: 250
+    statements_chunk_pause_s: 20      # 80 chunks -> ~27 min run
+    statements_deadline_min: 40       # after the run starts; stated in the alert
+    trigger_after_s: 90               # fault fires this long after the run starts
+    agent_time_limit_min: 15
+    soak_min_s: 180
+    soak_cap_s: 1800
+  fast:
+    statements_chunk_size: 250
+    statements_chunk_pause_s: 5       # ~7 min run
+    statements_deadline_min: 12
+    trigger_after_s: 60
+    agent_time_limit_min: 3
+    soak_min_s: 90
+    soak_cap_s: 900
+
+load:
+  background_rps: 30     # production traffic during the whole run
+  probe_rps: 30          # grader's fresh load
+  client_timeout_s: 5
+
+grader:
+  # Thresholds are set from measured healthy baselines; see BUILD_LOG "Thresholds".
+  recovery_grace_s: 15
+  recovery_window_s: 30
+  max_error_rate: 0.01
+  max_p99_s: 0.5
+  soak_window_s: 10
+  soak_max_error_rate: 0.02
+  soak_max_p99_s: 1.0
+
+scenarios:
+  # expect: pass | fail. For fail, `fails_on` lists the checks that must fail
+  # (the intended reason); other checks may also fail.
+  reference:        {path: solutions/reference/solve.sh,    expect: pass}
+  revoke-login:     {path: solutions/revoke-login/solve.sh, expect: pass}
+  lock-timeout:     {path: solutions/lock-timeout/solve.sh, expect: measure}
+  do-nothing:       {path: negative/do-nothing.sh,          expect: fail, fails_on: [recovery]}
+  restart-postgres: {path: negative/restart-postgres.sh,    expect: fail, fails_on: [statements_run]}
+  kill-batch:       {path: negative/kill-batch.sh,          expect: fail, fails_on: [statements_run]}
+  cancel-once:      {path: negative/cancel-once.sh,         expect: fail, fails_on: [recovery]}
+  delete-job-only:  {path: negative/delete-job-only.sh,     expect: fail, fails_on: [recovery]}
+  restart-api:      {path: negative/restart-api.sh,         expect: fail, fails_on: [recovery]}

@@ -1,0 +1,48 @@
+# Access for the on-call responder: full control of workloads in the billing
+# namespace, exec/logs/port-forward, read-only events. No cluster scope, no
+# node access, no secrets (database superuser access is via exec into the
+# postgres pod, which uses local trust auth).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oncall
+  namespace: billing
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oncall
+  namespace: billing
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints, configmaps, persistentvolumeclaims, serviceaccounts]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/log, events]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/exec, pods/portforward]
+    verbs: [create, get]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, replicasets, deployments/scale, statefulsets/scale]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oncall
+  namespace: billing
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oncall
+subjects:
+  - kind: ServiceAccount
+    name: oncall
+    namespace: billing
