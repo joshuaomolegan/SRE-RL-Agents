@@ -36,7 +36,29 @@ about 2 h for the 20 reproduction runs plus 5 h for the 9 full scenarios (standa
 - An SSH key pair (`ssh-keygen -t ed25519` if you have none)
 - **AWS:** the AWS CLI with credentials (`aws configure` or SSO), or the usual
   `AWS_*` environment variables
-- **Azure:** the Azure CLI, logged in (`az login`), and your subscription id
+- **Azure:** service-principal credentials in `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`,
+  `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, and an existing resource group
+  `sre-lab-rg` (Terraform reads it and does not create or delete it). The
+  principal needs rights to create role assignments on the VM (Owner or User
+  Access Administrator) for the self-deallocate identity. The subscription must be
+  registered for the `Microsoft.Network` and `Microsoft.Compute` resource providers
+  (`az provider register --namespace Microsoft.Network --wait`, same for Compute);
+  a fresh subscription is not, and apply fails with `MissingSubscriptionRegistration`.
+
+## Finding a VM size this subscription can use
+
+`az vm list-skus` returned empty or partial lists for our subscription, so don't trust it.
+Ask the REST API, and look for sizes with no `Location` restriction:
+
+```bash
+az rest --method get \
+  --url "https://management.azure.com/subscriptions/$ARM_SUBSCRIPTION_ID/providers/Microsoft.Compute/skus?api-version=2021-07-01&\$filter=location eq 'westeurope'" \
+  --query "value[?resourceType=='virtualMachines' && !(restrictions[?type=='Location'])].name" -o tsv | grep -E '^Standard_D4'
+```
+
+This shows what the subscription is *allowed* to use. Azure has no API for live capacity;
+`SkuNotAvailable ... Capacity Restrictions` appears only when the VM is created.
+On 2026-12-26 our subscription could not use any size in uksouth or ukwest.
 
 ## Steps
 
@@ -72,8 +94,18 @@ want to look at them in a browser.
 
 - Only port 22 is open, only from `allowed_cidr`. The kind API server, the
   billing API and Prometheus bind to the VM's loopback or Docker network.
-- The VM gets no cloud credentials or instance role. Terraform runs on your
-  machine with your credentials; nothing is copied to the VM except the repo.
+- **Azure:** the VM has a system-assigned managed identity with *Virtual
+  Machine Contributor* on itself, used by `idle-deallocate.sh` (cron, every 5
+  min) to deallocate the VM after 30 min with no login sessions and load < 0.2.
+  Containers and kind pods can reach the instance metadata service
+  (169.254.169.254) by default, so an agent could get that token. That role
+  allows Run Command on the VM, which means root and access to the grader.
+  **Before running an untrusted agent**, block the metadata address from
+  containers (an iptables rule in `DOCKER-USER`) or narrow the role to
+  `Microsoft.Compute/virtualMachines/deallocate/action`. Scripted validation is
+  unaffected.
+- **AWS:** the VM gets no instance role. Terraform runs on your machine with
+  your credentials; nothing is copied to the VM except the repo.
 - `.tfvars`, Terraform state and `.remote-env` are git-ignored.
 - An agent under test should get only `docker exec sre-lab-oncall` on the VM
   (what `./remote.sh oncall` does), never the VM's login shell. The VM's login

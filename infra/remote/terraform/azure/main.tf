@@ -8,9 +8,6 @@ terraform {
   }
 }
 
-variable "subscription_id" {
-  type = string
-}
 variable "location" {
   type    = string
   default = "uksouth"
@@ -23,6 +20,11 @@ variable "vm_size" {
 variable "disk_gib" {
   type    = number
   default = 64
+}
+variable "disk_controller_type" {
+  # v6+ sizes (e.g. Standard_D4s_v7) support only NVMe; v5 and older use SCSI.
+  type    = string
+  default = "SCSI"
 }
 variable "allowed_cidr" {
   description = "Your public IP as a /32, e.g. 203.0.113.7/32"
@@ -39,33 +41,30 @@ variable "name" {
 
 provider "azurerm" {
   features {}
-  subscription_id = var.subscription_id
 }
 
-resource "azurerm_resource_group" "this" {
-  name     = "${var.name}-rg"
-  location = var.location
-  tags     = { project = "sre-lab", disposable = "true" }
+data "azurerm_resource_group" "this" {
+  name = "${var.name}-rg"
 }
 
 resource "azurerm_virtual_network" "this" {
   name                = "${var.name}-vnet"
   address_space       = ["10.42.0.0/16"]
-  location            = azurerm_resource_group.this.location
-  resource_group_name = azurerm_resource_group.this.name
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.this.name
 }
 
 resource "azurerm_subnet" "this" {
   name                 = "default"
-  resource_group_name  = azurerm_resource_group.this.name
+  resource_group_name  = data.azurerm_resource_group.this.name
   virtual_network_name = azurerm_virtual_network.this.name
   address_prefixes     = ["10.42.1.0/24"]
 }
 
 resource "azurerm_network_security_group" "this" {
   name                = "${var.name}-nsg"
-  location            = azurerm_resource_group.this.location
-  resource_group_name = azurerm_resource_group.this.name
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.this.name
   security_rule {
     name                       = "ssh"
     priority                   = 100
@@ -81,16 +80,16 @@ resource "azurerm_network_security_group" "this" {
 
 resource "azurerm_public_ip" "this" {
   name                = "${var.name}-ip"
-  location            = azurerm_resource_group.this.location
-  resource_group_name = azurerm_resource_group.this.name
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.this.name
   allocation_method   = "Static"
   sku                 = "Standard"
 }
 
 resource "azurerm_network_interface" "this" {
   name                = "${var.name}-nic"
-  location            = azurerm_resource_group.this.location
-  resource_group_name = azurerm_resource_group.this.name
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.this.name
   ip_configuration {
     name                          = "primary"
     subnet_id                     = azurerm_subnet.this.id
@@ -106,9 +105,10 @@ resource "azurerm_network_interface_security_group_association" "this" {
 
 resource "azurerm_linux_virtual_machine" "this" {
   name                  = var.name
-  resource_group_name   = azurerm_resource_group.this.name
-  location              = azurerm_resource_group.this.location
+  resource_group_name   = data.azurerm_resource_group.this.name
+  location              = var.location
   size                  = var.vm_size
+  disk_controller_type  = var.disk_controller_type
   admin_username        = "azureuser"
   network_interface_ids = [azurerm_network_interface.this.id]
   custom_data           = base64encode(file("${path.module}/../../cloud-init.yaml"))
@@ -127,6 +127,16 @@ resource "azurerm_linux_virtual_machine" "this" {
     sku       = "server"
     version   = "latest"
   }
+  identity {
+    type = "SystemAssigned"
+  }
+}
+
+# Allow the VM to deallocate itself (stops compute billing)
+resource "azurerm_role_assignment" "self_deallocate" {
+  scope                = azurerm_linux_virtual_machine.this.id
+  role_definition_name = "Virtual Machine Contributor"
+  principal_id         = azurerm_linux_virtual_machine.this.identity[0].principal_id
 }
 
 output "ssh_host" {
@@ -135,3 +145,4 @@ output "ssh_host" {
 output "ssh_user" {
   value = "azureuser"
 }
+

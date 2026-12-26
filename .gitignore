@@ -9,3 +9,8 @@ infra/remote/terraform/*/.terraform/
 infra/remote/terraform/*/terraform.tfstate*
 infra/remote/terraform/*/.terraform.lock.hcl
 infra/remote/.remote-env
+terraform.tfvars
+infra/remote/terraform/*/terraform.tfvars
+infra/remote/terraform/*/*.tfvars
+infra/remote/terraform/*/.env
+infra/remote/terraform/*/tfplan
