@@ -104,6 +104,12 @@ Also log failed approaches and any point that needed human judgement.
 - When something fails, find the cause before adding retries or longer timeouts.
 - Say plainly when fidelity is weak or an incident may not be worth keeping.
 
+## Cloud experiments
+
+- Always run `terraform plan` first and summarize resource count + VM size before applying.
+- Never modify `vm_size`, `disk_gib`, or add extra VMs without asking.
+- Always run `terraform destroy -auto-approve` as the final step of every experiment, even if the experiment fails.
+
 ## Commands
 
 Run from the repo root. `uv sync` once first. State and raw results go to `runs/` (git-ignored).
