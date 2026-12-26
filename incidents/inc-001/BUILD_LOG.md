@@ -227,3 +227,34 @@ Lessons:
 
 Not yet run at all: `leak-check`, the 20-run reproduction, any standard-profile
 run, `revoke-login`, `lock-timeout` and all negatives except `delete-job-only`.
+
+### 2026-12-26: moved validation to an Azure VM
+
+- VM: `Standard_D4s_v7` (4 vCPU / 16 GiB, NVMe), `eastus`, in the user's
+  `sre-lab-rg`. Choosing it took several failed attempts, all destroyed
+  afterwards (see infra/remote/README.md):
+  `MissingSubscriptionRegistration` → `SkuNotAvailable` in 5 European
+  regions → RG size policy → `RequestDisallowedByAzure` ("region not accepting
+  new customers") in westeurope. Root cause: per-subscription region and SKU
+  restrictions. `az vm list-skus` returned empty or partial lists for this
+  subscription and misled the first diagnosis; the REST SKU API is reliable.
+- **cloud-init bug (ours):** an unquoted `cut -d: -f1` in a runcmd item
+  parsed as a YAML mapping, so cloud-init rejected all of runcmd. The earlier
+  local check only confirmed the YAML parsed, not that every runcmd item was a
+  string. Fixed by quoting, then checked with `cloud-init schema` on the VM.
+  Ran the fixed runcmd by hand on the existing VM instead of re-creating it.
+- **Leak check, first run (fast profile, before fault):** FAIL with 2 findings,
+  both genuine to the check but not leaks of ours:
+  1. `endpoints.kubernetes.io/last-change-trigger-time`: a Kubernetes-owned
+     annotation on every Endpoints object. Added to the check's ALLOW list,
+     which exists for software vocabulary; banned terms are unchanged.
+  2. An anonymous Docker volume on the oncall container, from the `postgres`
+     base image's `VOLUME /var/lib/postgresql`. The check was not loosened.
+     The oncall image now uses `python:3.12.16-slim-trixie` with
+     `postgresql-client-18` from apt.postgresql.org (psql 18.7). Mounts: 0.
+- **Leak check after fixes:** PASS before the fault (53 items) and PASS after
+  trigger and symptoms (55 items, including the migration Job and its events).
+- **Healthy baseline on the VM (fast profile):** 601 requests, 0 errors, p50
+  1.9 ms, p99 7.0 ms. That's faster than the laptop (p99 16.7 ms), so the 0.5 s
+  recovery limit has even more margin here.
+- Fault reproduced on the VM in the smoke test (100 % of probes 503).
