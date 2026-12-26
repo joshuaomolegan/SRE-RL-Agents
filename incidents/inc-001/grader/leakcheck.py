@@ -25,6 +25,8 @@ PATTERN = re.compile("|".join(BANNED), re.IGNORECASE)
 # Matches that are the software's own vocabulary, not ours.
 ALLOW = [
     re.compile(r"preStop|terminationMessage", re.I),
+    # Kubernetes sets this annotation on every Endpoints object.
+    re.compile(r"endpoints\.kubernetes\.io/last-change-trigger-time"),
 ]
 
 
