@@ -258,3 +258,30 @@ run, `revoke-login`, `lock-timeout` and all negatives except `delete-job-only`.
   1.9 ms, p99 7.0 ms. That's faster than the laptop (p99 16.7 ms), so the 0.5 s
   recovery limit has even more margin here.
 - Fault reproduced on the VM in the smoke test (100 % of probes 503).
+
+### 2026-12-26/27: standard-profile validation on Azure, first attempt
+
+- **Reproduction: 20/20** fresh runs reproduced the fault (standard profile,
+  22:02–23:05 UTC, 0 infra errors). Raw data: VM
+  `runs/inc-001/validation/repro-standard-20261226-220244.jsonl`, copied
+  back with `remote.sh pull`.
+- Scenarios, aborted after 2 of 9:
+  - `reference`: PASS on every check.
+  - `revoke-login`: FAIL on recovery and durability. **Cause: harness bug, not the
+    task or grader.** The runner piped each fix script into `bash -s` in
+    the oncall container. The scripts' first `kubectl exec -i` then read the
+    rest of the script from stdin, so later lines never ran. Evidence: the
+    revoke-login log was empty, the run took 0.1 s, and migration Job 1.5.0
+    later *succeeded* with 0 failures, so NOLOGIN was never applied. The
+    reference log stops after its first psql line and never prints "lock
+    queue clear"; it passed only because its two essential commands came
+    before the swallow. Reproduced locally with `printf ... | bash -s`.
+  - Stopped the run: the other scenario results would be invalid
+    (lock-timeout has the same problem) or suspect.
+- **Fix:** `fix` now copies the script into the oncall container, runs it as
+  a file with stdin closed, deletes it afterwards, and requires a completion
+  marker (a missing marker is an infra error). `sh()` never lets children
+  inherit stdin. The reproduction result stands; it doesn't use fix scripts.
+- Lesson for the format: scripted fixes should be run the same way an agent's
+  commands are, and the harness should check the script ran to completion,
+  not just its exit code.

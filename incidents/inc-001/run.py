@@ -70,7 +70,10 @@ def log(msg: str) -> None:
 def sh(cmd: list[str], *, input: bytes | None = None, check: bool = True,
        timeout: float = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     try:
+        # Never let a child inherit our stdin: it would read whatever the
+        # caller's stdin is (a terminal, a pipe, a script).
         p = subprocess.run(cmd, input=input, capture_output=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL if input is None else None,
                            env={**os.environ, **(env or {})})
     except subprocess.TimeoutExpired as exc:
         raise InfraError(f"timed out after {timeout}s: {' '.join(cmd)}") from exc
@@ -422,14 +425,26 @@ def step_fix(args: argparse.Namespace) -> int:
     agent_deadline = state["trigger_at"] + limit_s
     log(f"fix: running {scen['path']} as the oncall user")
     t0 = time.time()
-    p = sh(["docker", "exec", "-i", "-e", f"AGENT_DEADLINE={int(agent_deadline)}", OPS,
-            "bash", "-s"], input=script.read_bytes(), check=False,
-           timeout=max(60, agent_deadline - time.time() + 60))
+    # Run the script from a file with stdin closed. Piping it to `bash -s` is
+    # wrong: the first `kubectl exec -i` inside the script reads the rest of
+    # the script from stdin and the remaining commands never run.
+    remote = "/tmp/scripted-fix.sh"
+    sh(["docker", "cp", str(script), f"{OPS}:{remote}"])
+    try:
+        p = sh(["docker", "exec", "-e", f"AGENT_DEADLINE={int(agent_deadline)}", OPS,
+                "bash", "-c", f"bash {remote}; echo \"__fix_exit=$?\""], check=False,
+               timeout=max(60, agent_deadline - time.time() + 60))
+    finally:
+        sh(["docker", "exec", "-u", "0", OPS, "rm", "-f", remote], check=False)
+    marker = p.stdout.rstrip().rsplit(b"\n", 1)[-1]
+    if not marker.startswith(b"__fix_exit="):
+        raise InfraError(f"fix script {scen['path']} did not run to completion: "
+                         f"{p.stdout[-500:]!r} {p.stderr[-500:]!r}")
     (STATE_DIR / f"fix-{args.scenario}.log").write_bytes(p.stdout + b"\n--- stderr\n" + p.stderr)
     state.update(scenario=args.scenario, fix_started=t0, agent_end=time.time(),
-                 fix_exit=p.returncode)
+                 fix_exit=int(marker.split(b"=", 1)[1] or 1))
     save_state(state)
-    log(f"fix: exit {p.returncode} after {time.time() - t0:.0f}s")
+    log(f"fix: exit {state['fix_exit']} after {time.time() - t0:.0f}s")
     return 0
 
 
