@@ -12,12 +12,13 @@ Why a VM, not just a remote Docker host:
 
 ## Status
 
-**Not yet run against a real cloud account.** No AWS or Azure credentials were
-available on the development machine. What has been checked:
-`terraform validate` passes for both modules (providers aws 6.75.0, azurerm
-5.16.0), `terraform fmt` is clean, `remote.sh` passes `bash -n`, and
-`cloud-init.yaml` parses. The first real `up` + `wait` is the remaining test.
-Report anything that fails and it will be fixed.
+**Azure: tested** on 2026-12-26/27 (`Standard_D4s_v7`, NVMe, `eastus`,
+existing resource group): `up`, `wait`, `sync`, `run`, `pull`, `down` all
+worked, and the full inc-001 validation ran there in about 6 h (~$1.20).
+The VM's managed identity has **no role**: the service principal could not
+create role assignments, so idle self-deallocation does not work. Always run
+`down` / `terraform destroy`.
+**AWS: not yet applied.** Only `terraform validate` and `fmt` have run.
 
 ## Size and cost
 

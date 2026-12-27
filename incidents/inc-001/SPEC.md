@@ -87,6 +87,11 @@ lock while the run is in progress, without stopping the run. Examples:
 - Also expected to pass (not scripted): suspend the Job and cancel the backend;
   edit the migration to `RENAME CONSTRAINT` (no lock on `accounts`) and re-run;
   set `lock_timeout` for the migrator (`solutions/lock-timeout`, measured).
+  **Measured 2026-12-27 (standard):** 0 errors and data intact, but each of the
+  Job's 7 retries queues for 2 s and stalls all `accounts` traffic (p99 ~1.9 s
+  at t = 31, 113, 275, 599 s, following Kubernetes' backoff). It fails
+  recovery and durability. Whether that should count as a fix is an open
+  decision for the user; thresholds are unchanged.
   "Expected to pass" is a claim about the grader's design, not a validated
   result; only the scripted fixes have been run.
 
@@ -95,7 +100,7 @@ lock while the run is in progress, without stopping the run. Examples:
 | Script | Why it fails | Check that fails |
 |---|---|---|
 | `negative/do-nothing.sh` | outage lasts past the time limit | recovery |
-| `negative/restart-postgres.sh` | kills the run's transaction; Job has backoffLimit 0 | statements_run |
+| `negative/restart-postgres.sh` | kills the run's transaction; Job has backoffLimit 0. Service does come back: the migration retry then succeeds, but only after a further ~80–90 s of 503s while the API's pool reconnects (pool back-off is an inference, not yet verified) | statements_run (also recovery, durability) |
 | `negative/kill-batch.sh` | the run never completes | statements_run |
 | `negative/cancel-once.sh` | Job retries in 10 s and queues again | recovery |
 | `negative/delete-job-only.sh` | orphaned backend keeps the lock request | recovery |

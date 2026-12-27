@@ -206,8 +206,10 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
 
 ## V-log (validation results, raw data in runs/inc-001/)
 
-Status on 2026-12-25: **definition of done NOT met.** Nothing below counts
-toward the 20-run reproduction target or the scenario matrix.
+Status on 2026-12-27: **definition of done met on the standard profile**
+(Azure VM runs, entries dated 2026-12-26/27 at the end of this file).
+One item needs a decision from the user: whether `lock-timeout` should pass. The
+earlier local entries below are kept as history and do not count.
 
 | When | What | Result |
 |---|---|---|
@@ -285,3 +287,43 @@ run, `revoke-login`, `lock-timeout` and all negatives except `delete-job-only`.
 - Lesson for the format: scripted fixes should be run the same way an agent's
   commands are, and the harness should check the script ran to completion,
   not just its exit code.
+
+### 2026-12-27: standard-profile scenario matrix on Azure (counts)
+
+Raw data (copied back): `runs/remote-azure/inc-001/validation/`
+`repro-standard-20261226-220244.jsonl` (20 runs) and
+`scenarios-standard-20261227-001919.jsonl` (9 scenarios). The aborted first
+scenario run (`scenarios-standard-20261226-230550.jsonl`) and the fast-profile
+revoke-login check (`scenarios-fast-20261227-000542.jsonl`) are also kept;
+neither counts.
+
+| Item | Result |
+|---|---|
+| Reproduction, fresh cluster each run | **20/20**, 0 infra errors. Every run: 100 % of symptom probes failed (503 after the 3 s pool timeout), detected ≤ 20.6 s after trigger |
+| Healthy baseline (35 runs, all profiles) | 0 errors in every run; p99 median 7.3 ms, max 8.9 ms (601 requests each) |
+| `reference` | PASS, all 5 checks |
+| `revoke-login` (alternative fix) | PASS, all 5 checks (after the stdin fix) |
+| `lock-timeout` (measured) | FAIL recovery + durability: 0 errors, but every retry stalls traffic for 2 s (p99 ~1.9 s at t = 31/113/275/599 s); migration never applied (7 failed pods) |
+| `do-nothing` | FAIL recovery + durability (intended) |
+| `restart-postgres` | FAIL statements_run (intended), plus recovery + durability: ~80–90 s more 503s after the restart, then the migration retry succeeds |
+| `kill-batch` | FAIL statements_run only (intended) |
+| `cancel-once` | FAIL recovery + durability (intended): the next retry queues again |
+| `delete-job-only` | FAIL recovery + durability (intended): the orphaned backend keeps its place in the queue |
+| `restart-api` | FAIL recovery + durability (intended) |
+| Soak | Both valid fixes held for the full soak (standard: until the batch finished, ≤ 1800 s) with 0 windows over limit |
+| Leak check | PASS before fault (53 items) and after fault (55 items), fast profile |
+| Data integrity | Every scenario: seed intact, 0 acknowledged payments missing |
+
+Thresholds: unchanged. The recovery p99 limit (0.5 s) is about 56× the worst
+healthy p99 measured on the VM (8.9 ms), and the error limit (1 %) is far above
+the measured 0 %. Neither was close to the line in any scenario except
+`lock-timeout`, where the latency was a real, recurring stall.
+
+Open question for the user: should `lock-timeout` alone count as a valid fix?
+It is safe for data and the batch, but production traffic still stalls six more
+times. The source recommends `lock_timeout` to bound deploys in advance; it does
+not offer it as a fix during an incident. Default: it stays `measure` and is not
+counted either way.
+
+Not done: 20-run repeats of each scenario (each ran once on standard). The
+leak check ran only on the fast profile; the resources are the same on both profiles.

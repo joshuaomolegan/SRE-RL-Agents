@@ -128,6 +128,5 @@ uv run python incidents/inc-001/run.py teardown [--images]    # --images also re
 uv run pytest && uv run ruff check .
 ```
 
-Tested so far (fast profile, once): setup, check-healthy, trigger, check-symptoms, fix, grade, teardown, pytest, ruff.
-Written but **not yet validated**: `shell`, `leak-check`, `validate-repro --runs N`, `validate-scenarios [names]`.
-Long validation needs the machine awake on AC power, or the remote VM: see `infra/remote/README.md` (also not yet run against a real cloud account).
+Validated on an Azure VM (2026-12-27): all steps above, `leak-check`, `validate-repro --runs 20` and `validate-scenarios` (standard profile). The oncall shell was used through `fix`; the interactive `shell` command itself has not been exercised.
+Long validation needs the machine awake on AC power, or the remote VM: see `infra/remote/README.md` (Azure tested; AWS module validated but never applied).
