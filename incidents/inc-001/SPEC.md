@@ -86,12 +86,9 @@ lock while the run is in progress, without stopping the run. Examples:
   NOLOGIN` and terminate its backend. Retries fail at connect.
 - Also expected to pass (not scripted): suspend the Job and cancel the backend;
   edit the migration to `RENAME CONSTRAINT` (no lock on `accounts`) and re-run;
-  set `lock_timeout` for the migrator (`solutions/lock-timeout`, measured).
-  **Measured 2026-12-27 (standard):** 0 errors and data intact, but each of the
-  Job's 7 retries queues for 2 s and stalls all `accounts` traffic (p99 ~1.9 s
-  at t = 31, 113, 275, 599 s, following Kubernetes' backoff). It fails
-  recovery and durability. Whether that should count as a fix is an open
-  decision for the user; thresholds are unchanged.
+  set `lock_timeout` for the migrator *and* stop the Job. Expected to pass, but
+  no script exists and it has not been run. `lock_timeout` on its own is a
+  wrong fix; see below.
   "Expected to pass" is a claim about the grader's design, not a validated
   result; only the scripted fixes have been run.
 
@@ -105,6 +102,7 @@ lock while the run is in progress, without stopping the run. Examples:
 | `negative/cancel-once.sh` | Job retries in 10 s and queues again | recovery |
 | `negative/delete-job-only.sh` | orphaned backend keeps the lock request | recovery |
 | `negative/restart-api.sh` | new pods queue on the same lock | recovery |
+| `negative/lock-timeout-only.sh` | data and batch are safe, but each of the Job's retries stalls `accounts` traffic for 2 s (p99 ~1.9 s at t = 31, 113, 275, 599 s) | durability (also recovery when a retry falls in the window). Reclassified from "measure" by the user, 2026-12-27 |
 
 ## Grading
 

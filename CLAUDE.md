@@ -28,6 +28,7 @@ incidents/<id>/
   negative/         # wrong fixes that must fail (hidden)
   grader/           # outcome checks (hidden)
 common/             # code used by at least two incidents
+docs/incident-format.md  # required keys, scenario expectations, CLI, fix execution rules
 ```
 
 Incident ids and all names the agent can see must be neutral. They must not reveal the source company or the root cause.

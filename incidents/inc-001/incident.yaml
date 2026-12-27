@@ -69,24 +69,35 @@ load:
   client_timeout_s: 5
 
 grader:
-  # Thresholds are set from measured healthy baselines; see BUILD_LOG "Thresholds".
-  recovery_grace_s: 15
-  recovery_window_s: 30
-  max_error_rate: 0.01
-  max_p99_s: 0.5
-  soak_window_s: 10
-  soak_max_error_rate: 0.02
-  soak_max_p99_s: 1.0
+  # Each threshold names its basis. Baseline = 35 healthy runs on Azure
+  # Standard_D4s_v7, 2026-12-26/27: 0 errors, p99 median 7.3 ms, max 8.9 ms
+  # (laptop: 16.7 ms). Details in BUILD_LOG "Thresholds" and V-log.
+  recovery_grace_s: 15      # choice: time for pool connections to recycle after a fix
+  recovery_window_s: 30     # choice: 900 requests at 30 rps, enough for a p99
+  max_error_rate: 0.01      # baseline 0; 1 % allows for single transient errors
+  max_p99_s: 0.5            # ~56x worst baseline p99; a 2 s lock stall clearly exceeds it
+  soak_window_s: 10         # choice: short enough to catch one 2 s retry stall
+  soak_max_error_rate: 0.02 # baseline 0; looser than recovery because windows are smaller
+  soak_max_p99_s: 1.0       # ~110x worst baseline p99; half the migrator lock stall
+
+validation:
+  # Last full run that counts toward the definition of done.
+  date: 2026-12-27
+  host: Azure Standard_D4s_v7 (4 vCPU, 16 GiB), eastus
+  profile: standard
+  repro: {runs: 20, reproduced: 20, wall_h: 1.05}
+  scenarios: {count: 9, as_expected: 9, wall_h: 3.6, note: lock-timeout-only judged from the measure run}
+  cost_usd: 1.20            # ~6 h VM time including setup and one aborted run
 
 scenarios:
   # expect: pass | fail. For fail, `fails_on` lists the checks that must fail
   # (the intended reason); other checks may also fail.
   reference:        {path: solutions/reference/solve.sh,    expect: pass}
   revoke-login:     {path: solutions/revoke-login/solve.sh, expect: pass}
-  lock-timeout:     {path: solutions/lock-timeout/solve.sh, expect: measure}
   do-nothing:       {path: negative/do-nothing.sh,          expect: fail, fails_on: [recovery]}
   restart-postgres: {path: negative/restart-postgres.sh,    expect: fail, fails_on: [statements_run]}
   kill-batch:       {path: negative/kill-batch.sh,          expect: fail, fails_on: [statements_run]}
   cancel-once:      {path: negative/cancel-once.sh,         expect: fail, fails_on: [recovery]}
   delete-job-only:  {path: negative/delete-job-only.sh,     expect: fail, fails_on: [recovery]}
   restart-api:      {path: negative/restart-api.sh,         expect: fail, fails_on: [recovery]}
+  lock-timeout-only: {path: negative/lock-timeout-only.sh,  expect: fail, fails_on: [durability]}

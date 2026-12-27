@@ -327,3 +327,15 @@ counted either way.
 
 Not done: 20-run repeats of each scenario (each ran once on standard). The
 leak check ran only on the fast profile; the resources are the same on both profiles.
+
+### 2026-12-27: format changes before incident 2 (user approved)
+
+- The user accepted the recommendation that `lock_timeout` alone is a wrong
+  fix. It is now `negative/lock-timeout-only.sh`, `expect: fail, fails_on:
+  [durability]`. It has not been rerun under the new name: the script is
+  unchanged, and the measure run (standard, 2026-12-27) already failed
+  durability and recovery. Human judgement: it is safe but recurring, and the
+  rule is "restores service durably".
+- incident.yaml: each grader threshold now states its basis; added a
+  `validation` block (date, host, counts, wall time, cost).
+- Wrote docs/incident-format.md so incident 2 starts from a stated format.
