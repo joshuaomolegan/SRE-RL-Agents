@@ -49,15 +49,15 @@ in total; images 1.3 GB.
   applying after the move to `control-plane`). **Inference** from the brief plus
   Kubernetes history; check against the post. Converter: needs the post.
 - **G2 Setup order (failed approach).** Annotating the RR before the BGPPeer
-  existed removed the node from the mesh with no replacement. The API server
+  existed removed the node from the mesh before any peering replaced it. The API server
   then could not reach Calico's webhook pod, and the operator stalled for 10+ min.
-  Fix: create the BGPPeer and BGPConfiguration first. Matches the Calico docs'
-  ordering warning. Converter: yes, if it follows vendor docs on ordering.
+  Fix: create the BGPPeer and BGPConfiguration first. This matches the
+  warning about ordering in the Calico docs. Converter: yes, if it follows vendor docs on ordering.
 - **G3 Kubernetes version.** 1.36.4, inside Calico 3.33's tested range
   (1.35–1.37). inc-001 stays on 1.34. **Choice.**
 - **G4 Infra flake.** On the second VM, cloud-init's apt install failed:
-  azure.archive.ubuntu.com timed out at boot. Only `make` was missing; installed
-  it by hand. Not fixed in cloud-init yet (adding `Acquire::Retries` is easy,
+  azure.archive.ubuntu.com timed out at boot. Only `make` was missing, and we
+  installed it by hand. Not fixed in cloud-init yet (adding `Acquire::Retries` is easy,
   but it can't be validated without a VM).
 
 - **G5 Client peering.** The source shows only `rr-mesh` (RR ↔ RR). It says
@@ -69,17 +69,17 @@ in total; images 1.3 GB.
   annotation (the documented kubectl path), with field manager `calicoctl`.
   **Inference.**
 - **G7 Three control-plane nodes.** **Source fact** (the restore procedure
-  terminated two of three). kind HA cluster, ~1 GiB each.
+  terminated two of three). Built as a kind HA cluster, ~1 GiB per control-plane node.
 - **G8 The admission webhook (amplifier).** The source's OPA webhook watched all
   resources. The API server timed out calling it, deleted pods were not
   recreated, and removing its config stopped the timeouts but did not fix
-  anything. Chosen: our own small policy webhook (stdlib Python; rule: pinned
-  image tags) on workers, matching all resources outside kube-system,
+  anything. Chosen: our own small policy webhook (stdlib Python; it requires pinned
+  image tags), running on workers and matching all resources outside kube-system,
   kube-node-lease and its own namespace. **Invention** of the policy;
   `failurePolicy: Ignore` + 10 s timeout is an **inference** from "timeouts" and
   "pods slow to start" rather than rejected. Verified: writes take 10.07 s
-  under the fault and 0.08 s healthy. Converter: it would need to know webhooks
-  sit on the pod network, which the post shows only indirectly.
+  under the fault and 0.08 s healthy. Converter: it would need to know that webhooks
+  run on the pod network, which the post shows only indirectly.
 - **G9 What responders knew.** **Source fact:** they knew an upgrade had just
   started, considered reverting first, and learned there is no supported
   downgrade. The alert therefore names the upgrade and rules out rollback. This
@@ -93,8 +93,8 @@ in total; images 1.3 GB.
   calico-node stays Ready with no peers. That is real Calico 3.33 behaviour, and
   faking unhealthiness would break principle 2. Logged in SPEC fidelity.
 - **G12 Policy requirement in the alert.** The grader requires the policy to be
-  in force at the end, so the alert says so (as inc-001 states the batch
-  matters). **Human judgement**, delegated by the user and decided here.
+  in force at the end, so the alert says so (as inc-001's alert states that the
+  batch matters). **Human judgement**, delegated by the user and decided here.
 - **G13 Leak check vocabulary.** The first pre-fault leak check flagged the Calico
   operator's ClusterRole (`envoy-gateway-topology-injector`, matched by
   "inject"). Allowed that exact name; banned terms are unchanged.

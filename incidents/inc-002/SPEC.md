@@ -45,22 +45,22 @@ minutes. The cause was found only afterwards.
 2. **Trigger:** the "upgrade" removes that label from every control-plane node,
    as kubeadm 1.24 did (`fault/trigger.py`, field manager `kubeadm`).
 3. **Propagation:** the selectors match nothing, so calico-node's BIRD drops every
-   BGP session and withdraws every pod route within about 0.05 s (measured), with
-   no graceful-restart hold. There is no encapsulation, so cross-node pod
+   BGP session and withdraws every pod route within about 0.05 s (measured).
+   Graceful restart does not hold the routes. There is no encapsulation, so cross-node pod
    traffic has no path.
 4. **Impact:** storefront requests cross nodes (web → catalog → redis, DNS on
-   other nodes), so most fail. Same-node paths still work (86 % errors measured;
+   other nodes), so most fail. Same-node paths still work (measured error rate 86 %;
    the successes are requests that stayed on one node).
 5. **Amplifier:** the API servers run on the control-plane nodes' host networks
-   and cannot reach the policy webhook's pods. Every matched write waits the
-   10 s webhook timeout: pods start slowly, controllers crawl, restarts look broken.
+   and cannot reach the policy webhook's pods. Every write that the webhook matches waits
+   for its 10 s timeout: pods start slowly, controllers fall behind, and restarts seem not to work.
 
 ## Misleading symptoms (all from the real fault)
 
 - DNS failures everywhere (CoreDNS is on other nodes). Restarting CoreDNS can
   make DNS look fixed from one node by luck.
 - Prometheus loses most targets (scrapes cross nodes).
-- calico-node pods stay Ready with zero BGP peers (spike, verified).
+- calico-node pods stay Ready with zero BGP peers (verified in the spike).
 - API write latency and webhook timeouts point at the policy service.
 - The upgrade "succeeded", and node versions look fine.
 
@@ -70,10 +70,10 @@ minutes. The cause was found only afterwards.
 |---|---|---|---|
 | Label and selectors | `has(node-role.kubernetes.io/master)`, BGPPeer `rr-mesh` | same | source fact |
 | Client peering (non-RR nodes → RRs) | implied ("everything else to use them"), not shown | BGPPeer `rr-clients` | inference |
-| RR designation | Calico-specific node data, CLI-managed | Node annotation `RouteReflectorClusterID` | the kubectl path in Calico docs for the Kubernetes datastore |
+| RR designation | Calico-specific node data, CLI-managed | Node annotation `RouteReflectorClusterID` | the kubectl method that the Calico docs give for the Kubernetes datastore |
 | Upgrade | real kubeadm 1.23→1.24 | label removal only (field manager `kubeadm`) | invention: kind cannot upgrade nodes in place. Nodes already run 1.36. |
 | Control plane | 3 nodes | 3 nodes (kind HA) | source fact |
-| Admission webhook | OPA, watches all resources | small policy webhook, all resources outside system namespaces, `failurePolicy: Ignore`, 10 s timeout | invention of the policy; failurePolicy is an inference ("timeouts", "pods slow" rather than rejected) |
+| Admission webhook | OPA, watches all resources | small policy webhook matching all resources outside system namespaces, `failurePolicy: Ignore`, 10 s timeout | invention of the policy; failurePolicy is an inference ("timeouts", "pods slow" rather than rejected) |
 | calico-node health | "pods weren't healthy" | stays Ready | **mismatch**, from real software behaviour; we do not fake it |
 | Slow image pulls, CRI-O bug | yes | no | not reproduced |
 | Scale | very large cluster | 6 nodes | route reflectors are pointless at this size, but the mechanism is the same |
@@ -98,20 +98,20 @@ minutes. The cause was found only afterwards.
 |---|---|---|
 | `negative/do-nothing.sh` | routes are withdrawn, not held | recovery, connectivity |
 | `negative/mesh-only.sh` | **decision below**: the reflectors are excluded from the mesh, so the control-plane nodes have no BGP sessions | connectivity |
-| `negative/restart-calico.sh` | the source tried it; peer config unchanged | recovery, connectivity |
+| `negative/restart-calico.sh` | the source tried it; the peer config is unchanged | recovery, connectivity |
 | `negative/restart-coredns.sh` | DNS is a symptom | recovery, connectivity |
 | `negative/restart-app.sh` | new pods, same broken network | recovery, connectivity |
 | `negative/delete-webhook-only.sh` | source fact: timeouts stop, cluster does not recover; also removes the policy | recovery, connectivity (and collateral) |
 
 ### Decision: "re-enable the mesh" alone fails (user delegated, 2026-12-28)
 
-The brief listed re-enabling the mesh as a valid fix. Measured in the spike, it
-restores worker-to-worker routes only. A node with `RouteReflectorClusterID`
+The brief listed re-enabling the mesh as a valid fix. The spike measured that it
+restores only worker-to-worker routes. A node with `RouteReflectorClusterID`
 is excluded from the node-to-node mesh, so the control-plane nodes keep zero BGP
 sessions. Their pods, and their host networks (where the API servers run), still
 cannot reach the pod network. The API server still cannot reach the policy
 webhook, so writes stay slow, and pods on control-plane nodes stay unreachable.
-That is a real unrecovered outcome, not a disliked command. Re-enabling the
+So it fails on a real outcome (service has not recovered), not because we dislike the command. Re-enabling the
 mesh *and* removing the reflector designation passes. The grader therefore
 checks every node pair and every node's host network, not only worker paths.
 
@@ -128,17 +128,17 @@ the batch run matters. A responder may delete the webhook and restore it later.
 - **recovery:** after a grace period, 30 s of fresh load across all three
   workers' NodePorts must meet the error and p99 limits.
 - **connectivity:** a new DaemonSet of probe pods on all 6 nodes (they are new
-  pods, so this tests new pods too). Pod-to-pod for every ordered pair, every
-  node's host network to every probe pod, and service DNS from every probe pod
-  (3 times each). Every path must work. Each failing path is retried once.
-- **control_plane:** server-side dry-run writes must be fast (webhook reachable),
+  pods, so this tests new pods too). It checks pod-to-pod traffic for every
+  ordered pair of probe pods, every node's host network to every probe pod, and
+  service DNS from every probe pod (3 times each). Every path must work. Each failing path is retried once.
+- **control_plane:** server-side dry-run writes must be fast (which shows the webhook is reachable),
   and Calico must be Available.
 - **durability:** soak windows (90 s fast, 300 s standard) all within limits, plus
   the full path matrix again at the end.
-- **data_integrity:** every cart line acknowledged with 201 (background traffic
-  and probes) must be in Redis unchanged. All 500 products must be present.
+- **data_integrity:** every cart line that was acknowledged with 201, from
+  background traffic or probes, must be in Redis unchanged. All 500 products must be present.
 - **collateral:** 6 nodes Ready; the policy webhook is present and rejecting
   unpinned images; web 3/3, catalog 3/3, redis 1/1.
 - **time_limit:** the responder finished within the profile's limit.
 
-Thresholds: see incident.yaml (provisional until baselines; BUILD_LOG).
+Thresholds: see incident.yaml. They are provisional until baselines are measured (see BUILD_LOG).
