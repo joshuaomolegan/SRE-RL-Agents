@@ -95,6 +95,17 @@ cp terraform/aws/terraform.tfvars.example terraform/aws/terraform.tfvars   # or 
 `./remote.sh tunnel` forwards the billing API and Prometheus to your laptop if you
 want to look at them in a browser.
 
+## Second VM for packed rollouts (Azure, never applied successfully)
+
+`terraform/azure-pack` describes a D32as_v7 with its own state, so it can exist
+beside the first VM. Set `REMOTE_ENV=infra/remote/.remote-env-pack` for every
+command. On 2026-12-28 the apply was refused: the resource group's
+`allow-only-small-vms` policy does not list that size.
+
+On that VM, run `sudo infra/remote/firewall.sh` before any untrusted agent. It
+blocks the metadata address, traffic between instances and outbound internet for
+numbered instances. It has not been run yet.
+
 ## Security notes
 
 - Only port 22 is open, and only to connections from `allowed_cidr`. The kind API server, the

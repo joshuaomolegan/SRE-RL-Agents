@@ -1,7 +1,9 @@
 # From incident replicas to RL environments
 
 Status: design note, 2026-12-28. Written so this folder can become its own repo.
-Nothing here has been built or run yet. The numbers in §1 come from the two
+Partly built since: see README.md for what exists and what has run. The user
+chose Harbor for tasks and verl for training, which overrides §4 items 2 and 3.
+§3 lists verl's costs: we wrote the agent loop and environment lifecycle ourselves. The numbers in §1 come from the two
 incident replicas in the SRE-RL-Agents repo (inc-001: Postgres lock queue;
 inc-002: Calico route reflectors), measured on one Azure `Standard_D4s_v7`
 (4 vCPU, 16 GiB, about $0.20 per hour).
