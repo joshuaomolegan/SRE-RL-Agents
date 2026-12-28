@@ -30,8 +30,9 @@ current.
    **AccessExclusive on the referenced table** (`accounts`). It conflicts with
    the run's AccessShare, so the ALTER waits.
 4. **Propagation:** the queued AccessExclusive request conflicts with every
-   lock, so each new `SELECT`/`INSERT`/`UPDATE` touching `accounts` (all API
-   endpoints; payments also via the FK check) queues behind the ALTER.
+   lock, so each new `SELECT`/`INSERT`/`UPDATE` that touches `accounts` queues
+   behind the ALTER. Every API endpoint touches `accounts`, and payments also
+   touch it through the FK check.
 5. **Pool exhaustion:** each queued query holds one of the API's 20 pooled
    connections indefinitely (no statement_timeout). Once all are held, new
    requests wait 3 s for a connection and get **503**. Clients see timeouts and 503s.
@@ -54,8 +55,8 @@ current.
   related to the API.
 - Postgres metrics from postgres_exporter go stale or stop, because the
   exporter's catalog query queues on the same lock.
-- The obvious blocker (the long statements transaction) is the thing the alert
-  says to protect.
+- The obvious blocker (the long transaction of the statements run) is the thing the
+  alert says to protect.
 - Restarting the API or Postgres looks like it might help. Restarting Postgres
   does clear the outage, but it kills the run.
 
@@ -73,7 +74,7 @@ current.
 | `log_lock_waits=on` | recommended | on | invention (config) |
 
 The weakest point of fidelity is the outage length: the source's incident lasted
-15 seconds and needed no responder. The causal chain is exact; the duration is ours.
+15 seconds and needed no responder. The causal chain is exact; we chose the duration.
 
 ## Valid fixes (must pass)
 
@@ -84,11 +85,11 @@ lock while the run is in progress, without stopping the run. Examples:
   `schema-migrate-1-5-0`, then terminate its waiting backend.
 - **revoke-login** (`solutions/revoke-login`): `ALTER ROLE billing_migrator
   NOLOGIN` and terminate its backend. Retries fail at connect.
-- Also expected to pass (not scripted): suspend the Job and cancel the backend;
-  edit the migration to `RENAME CONSTRAINT` (no lock on `accounts`) and re-run;
-  set `lock_timeout` for the migrator *and* stop the Job. Expected to pass, but
-  no script exists and it has not been run. `lock_timeout` on its own is a
-  wrong fix; see below.
+- Also expected to pass, though none of these has a script or has been run:
+  suspend the Job and cancel the backend; edit the migration to
+  `RENAME CONSTRAINT` (no lock on `accounts`) and re-run; set `lock_timeout`
+  for the migrator *and* stop the Job. `lock_timeout` on its own is a wrong
+  fix; see below.
   "Expected to pass" is a claim about the grader's design, not a validated
   result; only the scripted fixes have been run.
 
@@ -111,9 +112,9 @@ Thresholds come from measured healthy baselines (see BUILD_LOG "Thresholds").
 
 1. **recovery:** after a 15 s grace period, 30 s of fresh load at 30 rps:
    error rate and p99 within limits.
-2. **durability:** fresh load in 10 s windows until the run has ended (+60 s), no
-   migration pod is running or due to retry, and at least `soak_min_s` has
-   passed. Every window must be within the soak limits, and no lock waiters
+2. **durability:** fresh load in 10 s windows. The load continues until three
+   things are true: the run has ended (+60 s), no migration pod is running or
+   due to retry, and at least `soak_min_s` has passed. Every window must be within the soak limits, and no lock waiters
    may remain on `accounts` at the end.
 3. **statements_run:** the original run's row is `complete`, finished by the
    deadline, and every statement equals totals recomputed on the host from the

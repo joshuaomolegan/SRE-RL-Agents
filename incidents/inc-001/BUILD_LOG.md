@@ -1,6 +1,6 @@
 # inc-001 build log
 
-Hidden from the agent. Updated during the build, newest entries appended per section.
+Hidden from the agent. Updated during the build, with the newest entries at the end of each section.
 Tags: **source fact** (stated in the write-up), **inference** (follows from the
 write-up plus documented software behaviour), **invention** (our choice; the
 source is silent). "Converter?" = could an automatic postmortem converter have
@@ -36,7 +36,8 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
   table takes down the busiest table.
 - **Converter?** Partly. It can extract the DDL, but it must check lock modes
   against the target Postgres version. Without that check it would build a
-  non-reproducing incident. Needs a version-aware lock table or a spike.
+  non-reproducing incident. It needs a table of lock modes for each Postgres
+  version, or a spike.
 
 ### G2. What held the weak lock
 - **Source says:** "an unfortunately timed, long-running read query on the
@@ -46,9 +47,9 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
   reads `accounts` in throttled chunks and holds AccessShare until it commits
   (~27 min in the standard profile).
 - **Why:** one long transaction is the standard reason a reader holds a table
-  lock for minutes; REPEATABLE READ is how a real statements run gets one
-  consistent snapshot; throttling between chunks is ordinary load protection for
-  a shared primary and makes the duration controllable without faking anything.
+  lock for minutes. REPEATABLE READ is how a real statements run gets one
+  consistent snapshot. Throttling between chunks is ordinary load protection for
+  a shared primary, and it makes the duration controllable without faking anything.
 - **Tag:** invention.
 - **Converter?** No. The source gives no workload; a human had to choose one that
   matters to the business, so killing it is a real cost.
@@ -75,8 +76,8 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
   - `client_connection_check_interval` defaults to 0, so Postgres does not poll
     for a dead client while it waits on a lock.
 - **Consequence:** whether deleting the migration pod clears the outage depends
-  on how the migration tool handles SIGTERM. Our runner is Python with default
-  signal handling (dies without sending a cancel). This is the common case for
+  on how the migration tool handles SIGTERM. Our runner is a Python script with
+  default signal handling, so it dies without sending a cancel. This is the common case for
   small migration scripts. To be re-verified in the cluster (see V-log).
 - **Tag:** inference (from documented and observed Postgres behaviour).
 - **Converter?** No. This needed an experiment.
@@ -85,10 +86,10 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
 - **Found:** PG 18.7 default is `off` (checked `pg_settings`).
 - **Chose:** turn it on.
 - **Why:** the source recommends it, so a team following that advice has it on.
-  The incident should test choosing a safe mitigation (the batch matters,
-  retries, orphaned backend), not withhold standard telemetry. This is a
-  difficulty choice; turning it off makes diagnosis rely on `pg_locks` and
-  `pg_stat_activity` only.
+  The incident should test whether the agent chooses a safe mitigation (the
+  batch matters, the migration retries, the backend is orphaned), not withhold
+  standard telemetry. This setting controls difficulty: with it off, diagnosis
+  relies on `pg_locks` and `pg_stat_activity` only.
 - **Tag:** invention (configuration choice).
 - **Converter?** Yes, as a default ("enable the telemetry the postmortem
   recommends"), with a difficulty knob.
@@ -99,8 +100,8 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
   wait for a connection (then 503), no statement_timeout (Postgres default), client
   timeout 5 s. Readiness and liveness check only the process, not the database.
 - **Why:** 10 per replica is psycopg_pool's common sizing and keeps 20 app
-  connections well under max_connections=100. No statement_timeout matches the
-  default and the source's symptom (queries hang, not fail). A database-backed
+  connections well under max_connections=100. Leaving statement_timeout unset
+  matches the Postgres default and the source's symptom (queries hang, not fail). A database-backed
   readiness probe would pull every replica out of the Service at once and
   change the symptom to "connection refused"; that is a different incident.
 - **Tag:** invention (values), inference (that the pool fills: every request
@@ -154,8 +155,8 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
 
 ### G11. Deadline and timing profiles
 - **Chose:** standard profile: run ~27 min, deadline 40 min after start,
-  trigger 90 s after start, agent limit 15 min. At the agent's deadline about 10 min
-  of the run remain, so doing nothing cannot pass by waiting. The deadline leaves
+  trigger 90 s after start, agent limit 15 min. When the agent's time limit runs
+  out, about 10 min of the run remain, so doing nothing cannot pass by waiting. The deadline leaves
   13 min of slack for a correct fix, but a restarted run (27 min) cannot make it.
   The fast profile has the same shape with a 7-min run, a 12-min deadline and
   a 3-min agent limit.
@@ -245,11 +246,12 @@ run, `revoke-login`, `lock-timeout` and all negatives except `delete-job-only`.
   local check only confirmed the YAML parsed, not that every runcmd item was a
   string. Fixed by quoting, then checked with `cloud-init schema` on the VM.
   Ran the fixed runcmd by hand on the existing VM instead of re-creating it.
-- **Leak check, first run (fast profile, before fault):** FAIL with 2 findings,
-  both genuine to the check but not leaks of ours:
+- **Leak check, first run (fast profile, before fault):** FAIL with 2 findings.
+  The check was right to flag both, but neither was a leak of ours:
   1. `endpoints.kubernetes.io/last-change-trigger-time`: a Kubernetes-owned
      annotation on every Endpoints object. Added to the check's ALLOW list,
-     which exists for software vocabulary; banned terms are unchanged.
+     which exists for words that come from the software itself; banned terms
+     are unchanged.
   2. An anonymous Docker volume on the oncall container, from the `postgres`
      base image's `VOLUME /var/lib/postgresql`. The check was not loosened.
      The oncall image now uses `python:3.12.16-slim-trixie` with
@@ -277,7 +279,7 @@ run, `revoke-login`, `lock-timeout` and all negatives except `delete-job-only`.
     later *succeeded* with 0 failures, so NOLOGIN was never applied. The
     reference log stops after its first psql line and never prints "lock
     queue clear"; it passed only because its two essential commands came
-    before the swallow. Reproduced locally with `printf ... | bash -s`.
+    before the `kubectl exec -i` that consumed the rest of the script. Reproduced locally with `printf ... | bash -s`.
   - Stopped the run: the other scenario results would be invalid
     (lock-timeout has the same problem) or suspect.
 - **Fix:** `fix` now copies the script into the oncall container, runs it as

@@ -11,7 +11,7 @@ until a few minutes ago.
 
 The **November statements run** (`statements-2026-11`) is in progress. It
 produces every customer's monthly statement and must finish by
-**{deadline_utc}**. A run takes about half an hour from the start, so if it is
+**{deadline_utc}**. A run takes about half an hour from start to finish, so if it is
 stopped or restarted now it will miss that deadline. Keep it running unless
 you have no other option.
 
