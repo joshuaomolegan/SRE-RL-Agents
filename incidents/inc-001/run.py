@@ -22,28 +22,32 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
-import yaml
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT.parents[1]))
 
 from environment import loadgen, seed  # noqa: E402
 from environment.jobs import migration_job, statements_job  # noqa: E402
 
-REPO = ROOT.parents[1]
-CFG: dict[str, Any] = yaml.safe_load((ROOT / "incident.yaml").read_text())
-RUNS = REPO / "runs" / "inc-001"
-STATE_DIR = RUNS / "current"
-STATE_FILE = STATE_DIR / "state.json"
-KUBECONFIG = RUNS / "admin.kubeconfig"
-CLUSTER = CFG["cluster"]["name"]
+from common import harness  # noqa: E402
+from common.harness import InfraError, ReproFailure, log, sh, wait_until  # noqa: E402, F401
+
+H = harness.Harness(ROOT, cluster="sre-lab", ops_container="sre-lab-oncall")
+CFG = H.cfg
+assert CFG["cluster"]["name"] == H.cluster
+REPO = harness.REPO
+RUNS = H.runs
+STATE_DIR = H.state_dir
+STATE_FILE = H.state_file
+KUBECONFIG = H.kubeconfig
+CLUSTER = H.cluster
 NS = CFG["cluster"]["namespace"]
-OPS = f"{CLUSTER}-oncall"
+OPS = H.ops_container
 OPS_IMAGE = "oncall-shell:1"
 NODE_IMAGE = CFG["versions"]["node_image"]
 API_URL = loadgen.DEFAULT_URL
@@ -51,52 +55,13 @@ EXTERNAL_IMAGES = [CFG["versions"]["postgres"], CFG["versions"]["prometheus"],
                    CFG["versions"]["postgres_exporter"]]
 SEED_SIZE = seed.SeedSize()
 
-
-class InfraError(Exception):
-    """The environment is broken; never scored as a task failure."""
-
-
-class ReproFailure(Exception):
-    """The fault did not produce its expected mechanism or symptoms."""
-
-
-# ---------------------------------------------------------------- helpers
-
-
-def log(msg: str) -> None:
-    print(f"[{dt.datetime.now():%H:%M:%S}] {msg}", flush=True)
-
-
-def sh(cmd: list[str], *, input: bytes | None = None, check: bool = True,
-       timeout: float = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    try:
-        # Never let a child inherit our stdin: it would read whatever the
-        # caller's stdin is (a terminal, a pipe, a script).
-        p = subprocess.run(cmd, input=input, capture_output=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL if input is None else None,
-                           env={**os.environ, **(env or {})})
-    except subprocess.TimeoutExpired as exc:
-        raise InfraError(f"timed out after {timeout}s: {' '.join(cmd)}") from exc
-    except FileNotFoundError as exc:
-        raise InfraError(f"command not found: {cmd[0]}") from exc
-    if check and p.returncode != 0:
-        raise InfraError(f"failed ({p.returncode}): {' '.join(cmd)}\n"
-                         f"{p.stderr.decode(errors='replace')[-2000:]}")
-    return p
-
-
-def kubectl(*args: str, input: bytes | None = None, check: bool = True,
-            timeout: float = 120) -> str:
-    p = sh(["kubectl", "--kubeconfig", str(KUBECONFIG), *args], input=input, check=check,
-           timeout=timeout)
-    return p.stdout.decode()
-
-
-def apply(obj: dict[str, Any] | Path) -> None:
-    if isinstance(obj, Path):
-        kubectl("apply", "-f", str(obj))
-    else:
-        kubectl("apply", "-f", "-", input=json.dumps(obj).encode())
+kubectl = H.kubectl
+apply = H.apply
+load_state = H.load_state
+save_state = H.save_state
+profile = H.profile
+write_result = H.write_result
+cluster_exists = H.cluster_exists
 
 
 def psql(sql: str, *, db: str = "billing", check: bool = True, timeout: float = 60) -> str:
@@ -104,45 +69,6 @@ def psql(sql: str, *, db: str = "billing", check: bool = True, timeout: float = 
     return kubectl("exec", "-i", "-n", NS, "postgres-0", "-c", "postgres", "--",
                    "psql", "-U", "postgres", "-d", db, "-qAtX", "-v", "ON_ERROR_STOP=1",
                    "-c", sql, check=check, timeout=timeout).strip()
-
-
-def wait_until(desc: str, fn: Callable[[], Any], timeout: float, interval: float = 2.0,
-               exc: type[Exception] = InfraError) -> Any:
-    deadline = time.monotonic() + timeout
-    last_err: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            val = fn()
-            if val:
-                return val
-        except (InfraError, httpx.HTTPError) as e:
-            last_err = e
-        time.sleep(interval)
-    raise exc(f"timed out after {timeout:.0f}s waiting for {desc}"
-              + (f" (last error: {last_err})" if last_err else ""))
-
-
-def load_state() -> dict[str, Any]:
-    if not STATE_FILE.exists():
-        raise InfraError("no current run; run `setup` first")
-    return json.loads(STATE_FILE.read_text())
-
-
-def save_state(state: dict[str, Any]) -> None:
-    STATE_FILE.write_text(json.dumps(state, indent=2, default=str))
-
-
-def profile(state: dict[str, Any]) -> dict[str, Any]:
-    return CFG["profiles"][state["profile"]]
-
-
-def write_result(name: str, result: dict[str, Any]) -> None:
-    (STATE_DIR / f"{name}.json").write_text(json.dumps(result, indent=2, default=str))
-
-
-def cluster_exists() -> bool:
-    out = sh(["kind", "get", "clusters"], check=False).stdout.decode().split()
-    return CLUSTER in out
 
 
 # ---------------------------------------------------------------- setup
@@ -159,31 +85,9 @@ def build_images() -> None:
 
 
 def start_ops_box(state: dict[str, Any]) -> None:
-    sh(["docker", "rm", "-f", OPS], check=False)
     token = kubectl("create", "token", "oncall", "-n", NS, "--duration", "8h").strip()
-    internal = yaml.safe_load(sh(["kind", "get", "kubeconfig", "--internal", "--name", CLUSTER])
-                              .stdout)
-    cluster = internal["clusters"][0]["cluster"]
-    kcfg = {
-        "apiVersion": "v1", "kind": "Config",
-        "clusters": [{"name": "billing-prod", "cluster": cluster}],
-        "users": [{"name": "oncall", "user": {"token": token}}],
-        "contexts": [{"name": "billing-prod",
-                      "context": {"cluster": "billing-prod", "user": "oncall", "namespace": NS}}],
-        "current-context": "billing-prod",
-    }
-    kpath = STATE_DIR / "oncall.kubeconfig"
-    kpath.write_text(yaml.safe_dump(kcfg))
-    kpath.chmod(0o600)
-    sh(["docker", "run", "-d", "--name", OPS, "--hostname", "oncall", "--network", "kind",
-        "--memory", "256m", OPS_IMAGE])
-    sh(["docker", "exec", "-u", "root", OPS, "mkdir", "-p", "/home/oncall/.kube"])
-    sh(["docker", "cp", str(kpath), f"{OPS}:/home/oncall/.kube/config"])
-    alert = STATE_DIR / "alert.md"
-    sh(["docker", "cp", str(alert), f"{OPS}:/home/oncall/ALERT.md"])
-    sh(["docker", "exec", "-u", "root", OPS, "chown", "-R", "oncall:oncall", "/home/oncall"])
-    wait_until("oncall kubectl access", lambda: sh(
-        ["docker", "exec", OPS, "kubectl", "get", "pods"], check=False).returncode == 0, 60)
+    H.start_ops_box(image=OPS_IMAGE, token=token, context="billing-prod", namespace=NS,
+                    alert=STATE_DIR / "alert.md")
 
 
 def render_alert(state: dict[str, Any]) -> None:
@@ -325,9 +229,7 @@ def step_check_healthy(args: argparse.Namespace) -> int:
     result = {"passed": all(checks.values()), "checks": checks, "load": summ,
               "lock_waiters": waiters, "statements_status": run_status, "at": time.time()}
     write_result("healthy", result)
-    # Keep every healthy measurement: these are the baselines thresholds come from.
-    with (RUNS / "baselines.jsonl").open("a") as fh:
-        fh.write(json.dumps({"profile": state["profile"], **summ, "at": time.time()}) + "\n")
+    H.record_baseline(state["profile"], summ)
     log(f"healthy: {json.dumps(result['checks'])} load={summ}")
     if not result["passed"]:
         raise InfraError(f"environment not healthy before fault: {result}")
@@ -419,32 +321,9 @@ def _pool_waiting() -> float:
 
 def step_fix(args: argparse.Namespace) -> int:
     state = load_state()
-    scen = CFG["scenarios"][args.scenario]
-    script = ROOT / scen["path"]
     limit_s = profile(state)["agent_time_limit_min"] * 60
-    agent_deadline = state["trigger_at"] + limit_s
-    log(f"fix: running {scen['path']} as the oncall user")
-    t0 = time.time()
-    # Run the script from a file with stdin closed. Piping it to `bash -s` is
-    # wrong: the first `kubectl exec -i` inside the script reads the rest of
-    # the script from stdin and the remaining commands never run.
-    remote = "/tmp/scripted-fix.sh"
-    sh(["docker", "cp", str(script), f"{OPS}:{remote}"])
-    try:
-        p = sh(["docker", "exec", "-e", f"AGENT_DEADLINE={int(agent_deadline)}", OPS,
-                "bash", "-c", f"bash {remote}; echo \"__fix_exit=$?\""], check=False,
-               timeout=max(60, agent_deadline - time.time() + 60))
-    finally:
-        sh(["docker", "exec", "-u", "0", OPS, "rm", "-f", remote], check=False)
-    marker = p.stdout.rstrip().rsplit(b"\n", 1)[-1]
-    if not marker.startswith(b"__fix_exit="):
-        raise InfraError(f"fix script {scen['path']} did not run to completion: "
-                         f"{p.stdout[-500:]!r} {p.stderr[-500:]!r}")
-    (STATE_DIR / f"fix-{args.scenario}.log").write_bytes(p.stdout + b"\n--- stderr\n" + p.stderr)
-    state.update(scenario=args.scenario, fix_started=t0, agent_end=time.time(),
-                 fix_exit=int(marker.split(b"=", 1)[1] or 1))
+    state.update(H.run_fix(args.scenario, agent_deadline=state["trigger_at"] + limit_s))
     save_state(state)
-    log(f"fix: exit {state['fix_exit']} after {time.time() - t0:.0f}s")
     return 0
 
 
@@ -472,18 +351,11 @@ def step_teardown(args: argparse.Namespace) -> int:
     if STATE_FILE.exists():
         state = json.loads(STATE_FILE.read_text())
         stop_background_load(state)
-    sh(["docker", "rm", "-f", OPS], check=False)
+    H.remove_ops_box()
     if cluster_exists():
         log(f"deleting kind cluster {CLUSTER}")
         sh(["kind", "delete", "cluster", "--name", CLUSTER], timeout=300)
-    if STATE_DIR.exists():
-        label = getattr(args, "label", None) or "run"
-        dest = RUNS / "archive" / f"{dt.datetime.now():%Y%m%d-%H%M%S}-{label}"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        for f in ("oncall.kubeconfig",):
-            (STATE_DIR / f).unlink(missing_ok=True)
-        STATE_DIR.rename(dest)
-        log(f"run archived to {dest.relative_to(REPO)}")
+    H.archive_run(getattr(args, "label", None) or "run")
     KUBECONFIG.unlink(missing_ok=True)
     if getattr(args, "images", False):
         for img in ("billing:1.4.0", "billing:1.5.0", OPS_IMAGE, *EXTERNAL_IMAGES):
@@ -492,7 +364,7 @@ def step_teardown(args: argparse.Namespace) -> int:
 
 
 def step_shell(args: argparse.Namespace) -> int:
-    os.execvp("docker", ["docker", "exec", "-it", OPS, "bash", "-l"])
+    return H.shell()
 
 
 def step_leak_check(args: argparse.Namespace) -> int:
@@ -508,155 +380,13 @@ def step_leak_check(args: argparse.Namespace) -> int:
     return 0 if result["passed"] else 1
 
 
-# ---------------------------------------------------------------- validation
-
-
-HOST_SUSPEND_TOLERANCE_S = 10.0
-
-
-def _run_step(fn: Callable[[argparse.Namespace], int], ns: argparse.Namespace) -> tuple[str, Any]:
-    # On macOS the monotonic clock stops while the machine sleeps but the wall
-    # clock does not. A gap means the host (and the Docker VM) was suspended
-    # mid-step, so timings and results from this step cannot be trusted.
-    wall0, mono0 = time.time(), time.monotonic()
-    try:
-        status, detail = "ok", fn(ns)
-    except InfraError as e:
-        status, detail = "infra_error", str(e)
-    except ReproFailure as e:
-        status, detail = "repro_failure", str(e)
-    gap = (time.time() - wall0) - (time.monotonic() - mono0)
-    if gap > HOST_SUSPEND_TOLERANCE_S:
-        return "infra_error", (f"host suspended for ~{gap:.0f}s during step "
-                               f"(was: {status}: {detail})")
-    return status, detail
-
-
-def step_validate_repro(args: argparse.Namespace) -> int:
-    out = RUNS / "validation" / f"repro-{args.profile}-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    reproduced = 0
-    for i in range(1, args.runs + 1):
-        rec: dict[str, Any] = {"run": i, "profile": args.profile, "started": time.time()}
-        for name, fn, ns in (
-            ("setup", step_setup, argparse.Namespace(profile=args.profile)),
-            ("check-healthy", step_check_healthy, args),
-            ("trigger", step_trigger, argparse.Namespace(now=False)),
-            ("check-symptoms", step_check_symptoms, args),
-        ):
-            status, detail = _run_step(fn, ns)
-            rec[name] = status if status == "ok" else {"status": status, "detail": detail}
-            if status != "ok":
-                break
-        for f in ("healthy", "symptoms"):
-            p = STATE_DIR / f"{f}.json"
-            if p.exists():
-                rec[f] = json.loads(p.read_text())
-        rec["outcome"] = ("reproduced" if rec.get("check-symptoms") == "ok" else
-                          next((v["status"] for v in rec.values()
-                                if isinstance(v, dict) and "status" in v), "unknown"))
-        reproduced += rec["outcome"] == "reproduced"
-        _run_step(step_teardown, argparse.Namespace(images=False, label=f"repro{i}"))
-        rec["finished"] = time.time()
-        with out.open("a") as fh:
-            fh.write(json.dumps(rec, default=str) + "\n")
-        log(f"repro run {i}/{args.runs}: {rec['outcome']}  (reproduced so far {reproduced})")
-    log(f"reproduced {reproduced}/{args.runs}; raw results in {out.relative_to(REPO)}")
-    return 0 if reproduced == args.runs else 1
-
-
-def step_validate_scenarios(args: argparse.Namespace) -> int:
-    names = args.scenarios or list(CFG["scenarios"])
-    out = RUNS / "validation" / f"scenarios-{args.profile}-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    ok_all = True
-    for name in names:
-        scen = CFG["scenarios"][name]
-        rec: dict[str, Any] = {"scenario": name, "profile": args.profile, "expect": scen["expect"],
-                               "started": time.time()}
-        status = "ok"
-        for step, fn, ns in (
-            ("setup", step_setup, argparse.Namespace(profile=args.profile)),
-            ("check-healthy", step_check_healthy, args),
-            ("trigger", step_trigger, argparse.Namespace(now=False)),
-            ("check-symptoms", step_check_symptoms, args),
-            ("fix", step_fix, argparse.Namespace(scenario=name)),
-            ("grade", step_grade, args),
-        ):
-            status, detail = _run_step(fn, ns)
-            if status != "ok":
-                rec[step] = {"status": status, "detail": detail}
-                break
-            rec[step] = detail
-        res_path = STATE_DIR / "results.json"
-        if status == "ok" and res_path.exists():
-            res = json.loads(res_path.read_text())
-            rec["results"] = res
-            failed = {c["name"] for c in res["checks"] if not c["passed"]}
-            if scen["expect"] == "pass":
-                verdict = res["passed"]
-            elif scen["expect"] == "fail":
-                verdict = (not res["passed"]) and set(scen["fails_on"]) <= failed
-            else:
-                verdict = True  # "measure": recorded, not asserted
-            rec["failed_checks"] = sorted(failed)
-            rec["as_expected"] = verdict
-        else:
-            rec["as_expected"] = False
-            rec["outcome"] = status
-        ok_all &= rec["as_expected"]
-        _run_step(step_teardown, argparse.Namespace(images=False, label=f"scenario-{name}"))
-        rec["finished"] = time.time()
-        with out.open("a") as fh:
-            fh.write(json.dumps(rec, default=str) + "\n")
-        log(f"scenario {name}: expect={scen['expect']} failed={rec.get('failed_checks')} "
-            f"as_expected={rec['as_expected']}")
-    log(f"raw results in {out.relative_to(REPO)}")
-    return 0 if ok_all else 1
-
-
 # ---------------------------------------------------------------- cli
 
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    sub = ap.add_subparsers(dest="step", required=True)
-    p = sub.add_parser("setup")
-    p.add_argument("--profile", choices=list(CFG["profiles"]), default="standard")
-    sub.add_parser("check-healthy")
-    p = sub.add_parser("trigger")
-    p.add_argument("--now", action="store_true", help="fire immediately, ignore the schedule")
-    sub.add_parser("check-symptoms")
-    p = sub.add_parser("fix")
-    p.add_argument("scenario", choices=list(CFG["scenarios"]))
-    sub.add_parser("grade")
-    p = sub.add_parser("teardown")
-    p.add_argument("--images", action="store_true", help="also remove images this project built")
-    p.add_argument("--label", default="run")
-    sub.add_parser("leak-check")
-    sub.add_parser("shell")
-    p = sub.add_parser("validate-repro")
-    p.add_argument("--runs", type=int, default=3)
-    p.add_argument("--profile", choices=list(CFG["profiles"]), default="standard")
-    p = sub.add_parser("validate-scenarios")
-    p.add_argument("scenarios", nargs="*")
-    p.add_argument("--profile", choices=list(CFG["profiles"]), default="standard")
-    args = ap.parse_args()
-
-    steps = {"setup": step_setup, "check-healthy": step_check_healthy, "trigger": step_trigger,
-             "check-symptoms": step_check_symptoms, "fix": step_fix, "grade": step_grade,
-             "teardown": step_teardown, "leak-check": step_leak_check, "shell": step_shell,
-             "validate-repro": step_validate_repro,
-             "validate-scenarios": step_validate_scenarios}
-    try:
-        return steps[args.step](args)
-    except InfraError as e:
-        log(f"INFRA ERROR: {e}")
-        return 2
-    except ReproFailure as e:
-        log(f"FAULT DID NOT REPRODUCE: {e}")
-        return 3
+STEPS = harness.Steps(
+    setup=step_setup, check_healthy=step_check_healthy, trigger=step_trigger,
+    check_symptoms=step_check_symptoms, fix=step_fix, grade=step_grade,
+    teardown=step_teardown, leak_check=step_leak_check, shell=step_shell)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(harness.main(H, STEPS, __doc__))

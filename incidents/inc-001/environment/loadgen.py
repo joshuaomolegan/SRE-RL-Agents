@@ -20,6 +20,9 @@ from pathlib import Path
 
 import httpx
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from common import openloop  # noqa: E402
+
 DEFAULT_URL = "http://127.0.0.1:30080"
 CLIENT_TIMEOUT_S = 5.0
 WRITE_FRACTION = 0.3
@@ -69,28 +72,8 @@ async def run(url: str, rate: float, duration: float | None, n_accounts: int,
     rng = random.Random(seed)
     limits = httpx.Limits(max_connections=400, max_keepalive_connections=50)
     async with httpx.AsyncClient(base_url=url, timeout=CLIENT_TIMEOUT_S, limits=limits) as client:
-        pending: set[asyncio.Task] = set()
-        interval = 1.0 / rate
-        start = time.perf_counter()
-        i = 0
-        while not stop.is_set():
-            if duration is not None and time.perf_counter() - start >= duration:
-                break
-            target = start + i * interval
-            delay = target - time.perf_counter()
-            if delay > 0:
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=delay)
-                    break
-                except TimeoutError:
-                    pass
-            task = asyncio.create_task(one_request(client, rng, n_accounts))
-            task.add_done_callback(lambda t: sink(t.result()))
-            pending.add(task)
-            task.add_done_callback(pending.discard)
-            i += 1
-        if pending:
-            await asyncio.wait(pending, timeout=CLIENT_TIMEOUT_S + 1)
+        await openloop.run(lambda: one_request(client, rng, n_accounts), rate, duration, sink,
+                           stop, drain_s=CLIENT_TIMEOUT_S + 1)
 
 
 def probe(seconds: float, rate: float = 30.0, url: str = DEFAULT_URL,
@@ -123,22 +106,7 @@ def load_records(path: Path) -> list[Record]:
 
 
 def summarize(records: list[Record]) -> dict[str, float | int]:
-    if not records:
-        return {"requests": 0, "error_rate": 1.0, "p50_s": float("inf"), "p99_s": float("inf")}
-    lat = sorted(r.latency_s for r in records)
-    ok = [r for r in records if r.status in (200, 201)]
-
-    def pct(p: float) -> float:
-        return lat[min(len(lat) - 1, int(p * len(lat)))]
-
-    return {
-        "requests": len(records),
-        "error_rate": round(1 - len(ok) / len(records), 4),
-        "p50_s": round(pct(0.50), 4),
-        "p99_s": round(pct(0.99), 4),
-        "timeouts": sum(1 for r in records if r.error == "timeout"),
-        "http_5xx": sum(1 for r in records if r.status >= 500),
-    }
+    return openloop.summarize(records)
 
 
 def main() -> int:
