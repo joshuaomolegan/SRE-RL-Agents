@@ -12,7 +12,7 @@ only with a plan (see CLAUDE.md). The directory layout is in CLAUDE.md.
 | `versions` | Every pinned image, chart, tool and Kubernetes version. |
 | `resources` | CPU, memory and disk needed on one machine. |
 | `access` | What the agent can do (RBAC, exec, node access) and why that is enough. |
-| `profiles` | At least `standard` (counts toward done) and `fast` (iteration). Timings live here, not in code. |
+| `profiles` | At least `standard` (its runs count toward the definition of done) and `fast` (for iterating). Timings live here, not in code. |
 | `load` | Load generator settings. The load generator runs outside the cluster. |
 | `grader` | Thresholds. **Every threshold has a comment giving its basis**: a measured baseline (cite it), or `choice:` and why. |
 | `scenarios` | See below. |
@@ -50,8 +50,8 @@ An infra error is never a task score.
 - Run inside the responder environment as the responder user, with the
   same access an agent gets.
 - Copy the script in and run it **as a file with stdin closed**. Never pipe it to
-  `bash -s`: a `kubectl exec -i` inside the script reads the rest of it
-  (inc-001 BUILD_LOG, 2026-12-27).
+  `bash -s`: a `kubectl exec -i` inside the script then reads the rest of the
+  script from stdin (inc-001 BUILD_LOG, 2026-12-27).
 - The script must print a completion marker after its last line. A missing
   marker is an infra error, not a task result.
 
@@ -63,7 +63,7 @@ records evidence, pass or fail.
 
 ## Harbor compatibility (not adopted)
 
-The mapping is kept so incidents can be exported later: `alert.md` →
+We keep this mapping so that incidents can be exported to Harbor later: `alert.md` →
 `instruction.md`, `incident.yaml` → `task.toml`, `solutions/<name>/solve.sh`
 → the solution, and `reward.json` → the verifier reward. Harbor v0.30 does not run
 kind or privileged multi-container environments, and its verifier cannot see
@@ -73,4 +73,5 @@ live cluster state.
 
 Code moves to `common/` when a second incident needs it, not before
 (CLAUDE.md principle 5). Each move is its own commit, and the first incident
-is re-run afterwards (at least a fast-profile scenario pass) to show nothing broke.
+is re-run afterwards to show that nothing broke. At minimum, run its scenarios
+once on the fast profile.

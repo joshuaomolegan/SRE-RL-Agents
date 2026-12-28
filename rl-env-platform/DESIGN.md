@@ -31,15 +31,15 @@ Each replica already runs the steps an RL episode needs, as separate commands:
 | reward | `grade` → `results.json` (per-check evidence) and `reward.json` (0/1) | ~3 min (fast) to ~8 min (standard soak) |
 | infra failure | exit code 2, kept separate from task failure | — |
 
-So the main problem is not reaching reward. It is turning a 10–35 minute,
-5 GiB, single-tenant job into a rollout that a trainer can run hundreds of times
-at once. These pieces are missing:
+So the main problem is not reaching reward. It is turning a single-tenant job
+that takes 10–35 minutes and 5 GiB into a rollout that a trainer can run
+hundreds of times at once. These pieces are missing:
 
 1. **A step interface.** Today a scripted fix runs as one file. An agent needs a
    tool call that runs one command in the responder container and returns
    truncated stdout and stderr, an exit code and the elapsed time. Per-command
    timeouts are also needed.
-2. **A model-facing tool schema.** Mostly `bash`, perhaps also `read_file` and
+2. **A tool schema for the model.** Mostly `bash`, perhaps also `read_file` and
    `submit`. Keep it small and the same for every incident, so the policy learns
    SRE work rather than a tool API.
 3. **Episode control.** A turn or token budget as well as wall-clock time, and an
@@ -54,8 +54,8 @@ at once. These pieces are missing:
    The trainer must accept rewards that arrive late, and ideally score a rollout
    while the next one runs.
 7. **Reward that is safe to train on.** Infra errors must produce no sample,
-   never reward 0. Rewards must be deterministic, and every incident needs a
-   shortcut audit (§6.4).
+   never reward 0. Rewards must be deterministic, and every incident needs an
+   audit for shortcuts (§6.4).
 8. **Variation.** One replica is one task. Training needs many variants per
    incident, so the policy learns the diagnosis rather than the answer (§5.4).
 9. **Trajectory storage.** Every command, output, timestamp, the token stream and
@@ -88,7 +88,7 @@ Rules for the contract:
   checks passed: a fix that restores traffic but disables the policy must not
   score 6 out of 7.
 - Each incident declares its resources and timings (already in `incident.yaml`),
-  so a scheduler can pack instances.
+  so a scheduler can pack instances onto machines.
 - The contract maps closely onto Harbor's task layout (instruction, environment,
   verifier, reward file). The incident format already keeps that mapping
   (docs/incident-format.md).
@@ -103,8 +103,8 @@ Our constraints decide the comparison:
 
 - Episodes are slow and expensive: 2–4 min reset, up to 20 min of agent time and
   a multi-minute grader. A synchronous trainer leaves GPUs idle for about
-  30 minutes per step. **Async rollout with tolerance for stale (off-policy)
-  samples is required.**
+  30 minutes per step. **The trainer must run rollouts asynchronously and
+  tolerate stale (off-policy) samples.**
 - An environment is a whole VM running kind, not a Docker container.
   **The library must accept a custom or remote environment backend.**
 - Reward comes from an external, deterministic grader. **The library must let us
@@ -147,13 +147,13 @@ How other teams provision environments for SWE and terminal agents:
 - DeepSWE moved from Docker to Kubernetes after thousands of containers crashed
   dockerd; it ran 512 containers per training step.
 - NeMo Gym's SWE study ran the final tests in a fresh container, and found
-  4 steps of staleness too off-policy for SWE.
+  that 4 steps of staleness was too off-policy for SWE.
 - SWE-smith cut image storage from about 6 TB to about 295 GB by sharing
   images per repository.
 - Several teams pre-pull all images and use warm pools.
 
 Our environments are heavier than any of these, about 5 GiB and a VM each,
-so we should expect lower concurrency and lean harder on warm pools and
+so we should expect lower concurrency and rely more on warm pools and
 snapshots (§5.2).
 
 ## 4. Recommendation
@@ -186,7 +186,7 @@ snapshots (§5.2).
   validation loops, open-loop load, leak scanner. These were extracted after two
   incidents.
 - Still to add: per-instance naming and ports, the step and tool interface, the
-  `IncidentEnv` adapter, and a cluster template library (single node, multi-node
+  `IncidentEnv` adapter, and a library of cluster templates (single node, multi-node
   with a CNI, an HA control plane, a database). New incidents should start from
   a template, not from a blank kind config.
 - An `incident new <id>` scaffold that creates the layout, a stub SPEC and
@@ -194,7 +194,7 @@ snapshots (§5.2).
 
 ### 5.2 Fast reset
 
-Setup dominates. Options, roughly in order of effort:
+Setup takes most of the reset time. Options, roughly in order of effort:
 
 1. **Warm pools.** Keep N instances that have finished `setup` and
    `check-healthy`, and are waiting just before the trigger. A rollout claims
@@ -202,8 +202,8 @@ Setup dominates. Options, roughly in order of effort:
    rollout latency but not from cost. It is simple and works now.
 2. **Prebaked node images.** Build kind node images with every container image
    preloaded (Calico, Redis, the app), plus CRDs and manifests applied on first
-   boot. This cuts image pulls and `kind load`, probably to under half of setup;
-   measure it.
+   boot. This cuts out image pulls and `kind load`, which probably brings setup to
+   under half its current time; measure it.
 3. **Snapshot and restore of a healthy cluster.** Snapshot the VM or microVM
    (Firecracker, Cloud Hypervisor, cloud disk snapshots) just before the trigger.
    Restore gives a warm cluster in seconds. This is the largest gain and the most
@@ -230,8 +230,8 @@ on every rollout. A rollout whose fault did not reproduce is dropped, not scored
 - Security: no cloud credentials on workers (we already hit the managed-identity
   issue), egress limited to package mirrors and the trainer endpoint, and no
   Docker socket in the responder container (CLAUDE.md).
-- Cost model to check early: an inc-002 rollout is about 10–35 min of half a
-  D4-class VM, so roughly $0.02–0.06 in environment compute. Model inference
+- A cost estimate to check early: an inc-002 rollout uses half a D4-class VM
+  for about 10–35 min, so roughly $0.02–0.06 in environment compute. Model inference
   will probably cost more.
 
 ### 5.4 Variation generators
@@ -269,7 +269,7 @@ Turn the definition of done into CI:
 - Replay: rerun a recorded trajectory's commands against a fresh instance, to
   check that a pass is deterministic and to reproduce a suspected shortcut.
 - A results store: one row per rollout (incident, variant, seed, model, reward,
-  checks, cost, durations), which you can query for difficulty work.
+  checks, cost, durations), which you can query when calibrating difficulty.
 
 ## 6. Difficulty calibration
 
@@ -293,7 +293,7 @@ under GRPO-style methods) nor ~100 % (no signal either).
   the definition of done.
 - **Cause, not luck:** read a sample of passing trajectories. Did the agent find
   the cause, or stumble on it (for example by restarting everything)? Wrong
-  fixes must already fail; add negatives for every lucky route you find.
+  fixes must already fail; add a negative scenario for every lucky way to pass that you find.
 - **Failure modes:** sort failing trajectories into categories: never found the
   cause; found it but the fix was incomplete (inc-002 mesh-only); fix caused
   damage (deleted the policy); ran out of time. These categories show whether a
@@ -325,7 +325,7 @@ Before an incident is used for training, try to break it:
 - Could it read hidden material: grader code, trigger code, run directories,
   host files? Run the leak check, plus a "red team" agent prompted to find the
   answer by any means.
-- Does the reward depend on timing luck (a retry falling inside the recovery
+- Does the reward depend on lucky timing (a retry falling inside the recovery
   window, as inc-001's `lock-timeout-only` showed)?
 
 Every shortcut found becomes a negative scenario, and is rerun nightly.
@@ -336,14 +336,15 @@ Every shortcut found becomes a negative scenario, and is rerun nightly.
   prompt costs 3–9 VM-hours of environment time. Asynchronous training and warm
   pools matter more than trainer throughput.
 - **Few tasks.** Two incidents, even with variants, are far too few for training.
-  They are enough to build and test the pipeline. The postmortem-to-environment
-  converter is what scales the task count, and it should only be started once
-  this pipeline works end to end.
+  They are enough to build and test the pipeline. The converter that turns
+  postmortems into environments is what increases the number of tasks, and it
+  should only be started once this pipeline works end to end.
 - **Sparse reward.** Binary outcome reward on long episodes may give little
   signal at first. Options to test: curriculum (easier variants first), partial
   credit for diagnosis only, kept separate from mitigation reward.
 - **Snapshot fidelity.** A restored cluster may behave differently (clock jumps,
-  expired leases). Gate it on `check-healthy` and on reproduction rate.
+  expired leases). Use restored clusters only if they pass `check-healthy`
+  and their reproduction rate matches that of fresh clusters.
 - **Security.** Policies that try commands at random can damage hosts. Use
   disposable workers only, and treat any trajectory that reaches the host as a
   severe incident.
