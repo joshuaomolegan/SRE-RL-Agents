@@ -14,3 +14,4 @@ infra/remote/terraform/*/terraform.tfvars
 infra/remote/terraform/*/*.tfvars
 infra/remote/terraform/*/.env
 infra/remote/terraform/*/tfplan
+incidents/*/spike/calico/

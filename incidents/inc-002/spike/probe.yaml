@@ -1,0 +1,14 @@
+# One echo pod pinned to each node, plus a client pod on worker 1.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: echo, namespace: default}
+spec:
+  selector: {matchLabels: {app: echo}}
+  template:
+    metadata: {labels: {app: echo}}
+    spec:
+      tolerations: [{operator: Exists}]
+      containers:
+      - name: echo
+        image: registry.k8s.io/e2e-test-images/agnhost:2.53
+        args: [netexec, --http-port=8080]
