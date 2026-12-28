@@ -39,12 +39,24 @@ variable "name" {
   default = "sre-lab"
 }
 
+variable "resource_group" {
+  description = "Existing resource group; defaults to <name>-rg"
+  type        = string
+  default     = null
+}
+variable "assign_identity" {
+  # Needed only for self-deallocation. Turn it off for VMs that run untrusted
+  # agents: a container could otherwise ask the metadata service for its token.
+  type    = bool
+  default = true
+}
+
 provider "azurerm" {
   features {}
 }
 
 data "azurerm_resource_group" "this" {
-  name = "${var.name}-rg"
+  name = coalesce(var.resource_group, "${var.name}-rg")
 }
 
 resource "azurerm_virtual_network" "this" {
@@ -127,13 +139,17 @@ resource "azurerm_linux_virtual_machine" "this" {
     sku       = "server"
     version   = "latest"
   }
-  identity {
-    type = "SystemAssigned"
+  dynamic "identity" {
+    for_each = var.assign_identity ? [1] : []
+    content {
+      type = "SystemAssigned"
+    }
   }
 }
 
 # Allow the VM to deallocate itself (stops compute billing)
 resource "azurerm_role_assignment" "self_deallocate" {
+  count                = var.assign_identity ? 1 : 0
   scope                = azurerm_linux_virtual_machine.this.id
   role_definition_name = "Virtual Machine Contributor"
   principal_id         = azurerm_linux_virtual_machine.this.identity[0].principal_id

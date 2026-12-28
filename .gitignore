@@ -17,3 +17,4 @@ infra/remote/terraform/*/tfplan
 incidents/*/spike/calico/
 incidents/*/sources/
 incidents/*/*.pdf
+infra/remote/.remote-env*

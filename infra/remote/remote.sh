@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Drive a disposable cloud VM that runs the incident environments.
 #
-#   infra/remote/remote.sh up aws|azure     create the VM (terraform apply)
+#   infra/remote/remote.sh up aws|azure|azure-pack   create the VM (terraform apply)
 #   infra/remote/remote.sh wait             wait for cloud-init to finish installing tools
 #   infra/remote/remote.sh sync             copy this repo to the VM (no runs/, no .venv)
 #   infra/remote/remote.sh run <args...>    uv run python incidents/inc-001/run.py <args> on the VM
@@ -12,12 +12,13 @@
 #   infra/remote/remote.sh pull             copy runs/ (results, raw validation data) back here
 #   infra/remote/remote.sh down             destroy the VM and everything terraform created
 #
+# With two VMs, set REMOTE_ENV=<file> to keep the second VM's address apart.
 # Terraform variables come from infra/remote/terraform/<cloud>/terraform.tfvars
 # (see terraform.tfvars.example). Nothing is exposed except SSH from your IP.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-ENVFILE="$HERE/.remote-env"
+ENVFILE="${REMOTE_ENV:-$HERE/.remote-env}"  # one file per VM
 INCIDENT="${INCIDENT:-inc-001}"
 
 load() {
@@ -30,7 +31,7 @@ load() {
 cmd="${1:-}"; shift || true
 case "$cmd" in
   up)
-    cloud="${1:?usage: up aws|azure}"
+    cloud="${1:?usage: up aws|azure|azure-pack}"
     tf="$HERE/terraform/$cloud"
     [ -f "$tf/terraform.tfvars" ] || { echo "create $tf/terraform.tfvars first (see .example)" >&2; exit 2; }
     terraform -chdir="$tf" init -input=false
@@ -51,7 +52,7 @@ case "$cmd" in
   sync)
     load
     rsync -az --delete --exclude '.git/' --exclude '.venv/' --exclude 'runs/' \
-      --exclude '.DS_Store' --exclude 'infra/remote/.remote-env' \
+      --exclude '.DS_Store' --exclude 'infra/remote/.remote-env*' \
       --exclude 'infra/remote/terraform/*/.terraform*' --exclude '*.tfstate*' \
       --exclude '*.tfvars' "$REPO/" "$SSH_USER@$SSH_HOST:sre-lab/"
     "${SSH[@]}" 'cd sre-lab && ~/.local/bin/uv sync -q && echo synced'
@@ -92,5 +93,5 @@ case "$cmd" in
     rm -f "$ENVFILE"
     ;;
   *)
-    sed -n '2,17p' "$0"; exit 2 ;;
+    sed -n '2,18p' "$0"; exit 2 ;;
 esac
