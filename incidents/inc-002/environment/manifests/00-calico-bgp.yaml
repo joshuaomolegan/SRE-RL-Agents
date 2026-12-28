@@ -1,0 +1,27 @@
+# BGP topology as configured years ago: no full mesh; the control-plane nodes are
+# route reflectors and peer with each other ("rr-mesh", as in the source); every
+# other node peers with them. Applied before Calico starts (see BUILD_LOG G2).
+apiVersion: projectcalico.org/v3
+kind: BGPConfiguration
+metadata:
+  name: default
+spec:
+  nodeToNodeMeshEnabled: false
+  asNumber: 64512
+  logSeverityScreen: Info
+---
+apiVersion: projectcalico.org/v3
+kind: BGPPeer
+metadata:
+  name: rr-mesh
+spec:
+  nodeSelector: has(node-role.kubernetes.io/master)
+  peerSelector: has(node-role.kubernetes.io/master)
+---
+apiVersion: projectcalico.org/v3
+kind: BGPPeer
+metadata:
+  name: rr-clients
+spec:
+  nodeSelector: "!has(node-role.kubernetes.io/master)"
+  peerSelector: has(node-role.kubernetes.io/master)

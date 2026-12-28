@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: policy
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admission-policy
+  namespace: policy
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: admission-policy}}
+  template:
+    metadata: {labels: {app: admission-policy}}
+    spec:
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: DoNotSchedule,
+         labelSelector: {matchLabels: {app: admission-policy}}}
+      containers:
+      - name: server
+        image: admission-policy:1.2.0
+        imagePullPolicy: Never
+        ports: [{containerPort: 8443}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8443, scheme: HTTPS}
+          periodSeconds: 5
+        resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
+        volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+      volumes:
+      - name: tls
+        secret: {secretName: admission-policy-tls}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: admission-policy
+  namespace: policy
+spec:
+  selector: {app: admission-policy}
+  ports: [{port: 443, targetPort: 8443}]

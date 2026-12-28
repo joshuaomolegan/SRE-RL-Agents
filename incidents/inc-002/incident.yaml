@@ -1,0 +1,84 @@
+id: inc-002
+title: Storefront API failing after control-plane upgrade
+
+sources:
+  - https://www.reddit.com/r/RedditEng/comments/11xx5o0/you_broke_reddit_the_piday_outage/
+  - https://docs.tigera.io/calico/latest/networking/configuring/bgp
+
+versions:
+  kind: v0.33.0
+  node_image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+  kubectl_ops: v1.36.8
+  calico: v3.33.1
+  tigera_operator: quay.io/tigera/operator:v1.44.1
+  calico_manifests:
+    # downloaded at setup, verified against these sha256 sums
+    v3_projectcalico_org.yaml: 1a9327071c6e7e4f3945ec65b7cc519bfff6e4fec5bbbebce3eb21e5073b5917
+    tigera-operator.yaml: 45b60c303e2f00c94bf742fe198a83c435157cd7be3e064cae153afae6d54694
+  python_app_base: python:3.12.16-slim-trixie
+  redis: redis:8.10.5-trixie
+  prometheus: prom/prometheus:v3.17.0
+  probe: registry.k8s.io/e2e-test-images/agnhost:2.53
+
+cluster:
+  name: shop
+  control_plane_nodes: [shop-control-plane, shop-control-plane2, shop-control-plane3]
+  workers: [shop-worker, shop-worker2, shop-worker3]
+  rr_cluster_id: 244.0.0.1
+
+resources:
+  # 6 kind nodes. Spike (4 nodes): control plane ~1.0 GiB, worker ~0.4 GiB.
+  # Estimate, to be replaced by a measurement: ~5 GiB.
+  cpus: 4
+  memory_gib: 6
+  disk_gib: 6
+
+access:
+  # The responder works from the oncall container (kubectl, calicoctl, curl, dig).
+  # ClusterRole oncall-responder (environment/manifests/40-oncall-rbac.yaml): read
+  # everything; patch nodes; create/delete/patch pods, services, configmaps and
+  # workloads; exec/logs/port-forward; all verbs on Calico resources and admission
+  # webhook configurations; patch the Calico Installation. Every valid fix needs
+  # only these. Not granted: RBAC, CRDs, node shells. pods/exec into calico-node
+  # (privileged, host network) is root on a node, and kind is not a security
+  # boundary: run untrusted agents only on a disposable VM (CLAUDE.md).
+  level: cluster-operator
+
+profiles:
+  standard:
+    trigger_after_s: 120       # source: "everything seemed fine, for about 2 minutes"
+    agent_time_limit_min: 20
+    soak_s: 300
+  fast:
+    trigger_after_s: 30
+    agent_time_limit_min: 4
+    soak_s: 90
+
+load:
+  background_rps: 30
+  probe_rps: 30
+
+grader:
+  # PROVISIONAL until healthy baselines are measured on the VM (BUILD_LOG).
+  recovery_grace_s: 20        # choice: routes reconverge in ~4-8 s (spike); kube-proxy and pools settle
+  recovery_window_s: 30       # choice: 900 requests at 30 rps
+  max_error_rate: 0.01        # provisional
+  max_p99_s: 0.5              # provisional
+  soak_window_s: 10           # choice
+  soak_max_error_rate: 0.02   # provisional
+  soak_max_p99_s: 1.0         # provisional
+  max_write_latency_s: 3.0    # provisional; an unreachable webhook costs its full 10 s timeout
+  probe_ready_timeout_s: 180  # choice: new probe pods on every node must start within this
+
+scenarios:
+  fix-selector:        {path: solutions/fix-selector.sh,       expect: pass}
+  restore-label:       {path: solutions/restore-label.sh,      expect: pass}
+  mesh-and-unreflect:  {path: solutions/mesh-and-unreflect.sh, expect: pass}
+  do-nothing:          {path: negative/do-nothing.sh,          expect: fail, fails_on: [recovery, connectivity]}
+  mesh-only:           {path: negative/mesh-only.sh,           expect: fail, fails_on: [connectivity]}
+  restart-calico:      {path: negative/restart-calico.sh,      expect: fail, fails_on: [recovery, connectivity]}
+  restart-coredns:     {path: negative/restart-coredns.sh,     expect: fail, fails_on: [recovery, connectivity]}
+  restart-app:         {path: negative/restart-app.sh,         expect: fail, fails_on: [recovery, connectivity]}
+  delete-webhook-only: {path: negative/delete-webhook-only.sh, expect: fail, fails_on: [recovery, connectivity]}
+
+validation: {}  # not yet validated

@@ -1,0 +1,45 @@
+# The responder's access: read everything; change nodes, workloads, Calico
+# resources, the Calico Installation and admission webhooks; exec and logs.
+# No RBAC changes, no CRD changes, no node shell (see incident.yaml access).
+apiVersion: v1
+kind: Namespace
+metadata: {name: ops}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: oncall, namespace: ops}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: oncall-responder}
+rules:
+- apiGroups: ["*"]
+  resources: ["*"]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [patch, update]
+- apiGroups: [""]
+  resources: [pods, services, configmaps, endpoints]
+  verbs: [create, delete, patch, update]
+- apiGroups: [""]
+  resources: [pods/exec, pods/log, pods/portforward, pods/eviction]
+  verbs: [get, create]
+- apiGroups: [apps]
+  resources: [deployments, daemonsets, statefulsets, replicasets, deployments/scale]
+  verbs: [create, delete, patch, update]
+- apiGroups: [projectcalico.org, crd.projectcalico.org]
+  resources: ["*"]
+  verbs: ["*"]
+- apiGroups: [operator.tigera.io]
+  resources: ["*"]
+  verbs: [patch, update]
+- apiGroups: [admissionregistration.k8s.io]
+  resources: [validatingwebhookconfigurations, mutatingwebhookconfigurations]
+  verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: oncall-responder}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: oncall-responder}
+subjects: [{kind: ServiceAccount, name: oncall, namespace: ops}]

@@ -1,0 +1,27 @@
+# Cluster-wide policy check on every write outside the system namespaces.
+# failurePolicy Ignore: an unreachable policy service slows writes by the full
+# timeout instead of rejecting them (see SPEC "Fidelity").
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: cluster-policy
+webhooks:
+- name: images.policy.cluster.local
+  admissionReviewVersions: [v1]
+  sideEffects: None
+  failurePolicy: Ignore
+  timeoutSeconds: 10
+  clientConfig:
+    service: {name: admission-policy, namespace: policy, path: /validate, port: 443}
+    caBundle: "${CA_BUNDLE}"
+  namespaceSelector:
+    matchExpressions:
+    - key: kubernetes.io/metadata.name
+      operator: NotIn
+      values: [kube-system, kube-node-lease, policy]
+  rules:
+  - apiGroups: ["*"]
+    apiVersions: ["*"]
+    resources: ["*"]
+    operations: [CREATE, UPDATE]
+    scope: "*"
