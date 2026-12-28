@@ -195,10 +195,13 @@ class Harness:
         log(f"fix: running {scen['path']} as the oncall user")
         t0 = time.time()
         sh(["docker", "cp", str(script), f"{ops}:{remote}"])
+        # The responder is stopped at the time limit, as an agent would be; the
+        # run is then graded (time_limit records it). Exit 124 = stopped.
+        remaining = max(1, int(agent_deadline - time.time()))
         try:
             p = sh(["docker", "exec", "-e", f"AGENT_DEADLINE={int(agent_deadline)}", ops,
-                    "bash", "-c", f"bash {remote}; echo \"__fix_exit=$?\""], check=False,
-                   timeout=max(60, agent_deadline - time.time() + 60))
+                    "bash", "-c", f"timeout -k 5 {remaining} bash {remote}; "
+                    "echo \"__fix_exit=$?\""], check=False, timeout=remaining + 60)
         finally:
             sh(["docker", "exec", "-u", "0", ops, "rm", "-f", remote], check=False)
         marker = p.stdout.rstrip().rsplit(b"\n", 1)[-1]
@@ -208,7 +211,8 @@ class Harness:
         (self.state_dir / f"fix-{scenario}.log").write_bytes(
             p.stdout + b"\n--- stderr\n" + p.stderr)
         exit_code = int(marker.split(b"=", 1)[1] or 1)
-        log(f"fix: exit {exit_code} after {time.time() - t0:.0f}s")
+        log(f"fix: exit {exit_code} after {time.time() - t0:.0f}s"
+            + (" (stopped at the time limit)" if exit_code in (124, 137) else ""))
         return {"scenario": scenario, "fix_started": t0, "agent_end": time.time(),
                 "fix_exit": exit_code}
 
