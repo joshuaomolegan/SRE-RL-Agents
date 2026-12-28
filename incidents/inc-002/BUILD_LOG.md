@@ -1,14 +1,14 @@
 # inc-002 build log (hidden)
 
-Format: docs/incident-format.md. Status: **spike done, build not started.**
+Format: docs/incident-format.md. Status: **built; fast-profile dev run passed; validation pending.**
 
 ## Source status
 
-- The source write-up (Reddit engineering, Pi-Day outage, 2023) **has not been
-  read.** reddit.com, redditinc.com and web.archive.org are all refused by the
-  fetch tool (2026-12-27). Under CLAUDE.md, gaps are not filled from memory.
-  So far, every "source fact" below comes from the user's brief, not the post.
-  Needed from the user: the post text, or a mirror that can be fetched.
+- 2026-12-27: the fetch tool could not reach reddit.com, redditinc.com or
+  web.archive.org. Nothing was filled in from memory.
+- 2026-12-28: the user saved the post as a PDF (`sources/source.pdf`, git-ignored:
+  third-party content). Read in full (pages 1–9; the rest are reader comments,
+  which are not used as source facts). Summary in SPEC.md.
 
 ## Spike, 2026-12-28 (Azure Standard_D4s_v7, eastus; VM destroyed afterwards)
 
@@ -60,10 +60,61 @@ in total; images 1.3 GB.
   it by hand. Not fixed in cloud-init yet (adding `Acquire::Retries` is easy,
   but it can't be validated without a VM).
 
+- **G5 Client peering.** The source shows only `rr-mesh` (RR ↔ RR). It says
+  "everything else" used the reflectors but does not show how. Chosen: a second
+  BGPPeer `rr-clients` (`!has(master)` → `has(master)`). **Inference.** Converter:
+  could infer it from the topology description.
+- **G6 RR designation.** The source says part of the config was Calico-specific
+  data managed through its CLI. Chosen: the `RouteReflectorClusterID` node
+  annotation (the documented kubectl path), with field manager `calicoctl`.
+  **Inference.**
+- **G7 Three control-plane nodes.** **Source fact** (the restore procedure
+  terminated two of three). kind HA cluster, ~1 GiB each.
+- **G8 The admission webhook (amplifier).** The source's OPA webhook watched all
+  resources. The API server timed out calling it, deleted pods were not
+  recreated, and removing its config stopped the timeouts but did not fix
+  anything. Chosen: our own small policy webhook (stdlib Python; rule: pinned
+  image tags) on workers, matching all resources outside kube-system,
+  kube-node-lease and its own namespace. **Invention** of the policy;
+  `failurePolicy: Ignore` + 10 s timeout is an **inference** from "timeouts" and
+  "pods slow to start" rather than rejected. Verified: writes take 10.07 s
+  under the fault and 0.08 s healthy. Converter: it would need to know webhooks
+  sit on the pod network, which the post shows only indirectly.
+- **G9 What responders knew.** **Source fact:** they knew an upgrade had just
+  started, considered reverting first, and learned there is no supported
+  downgrade. The alert therefore names the upgrade and rules out rollback. This
+  is fair: it tells the agent what the source's responders knew, not the cause.
+- **G10 The trigger.** Real kubeadm upgrades are impossible in kind (fixed node
+  images). Chosen: remove the label from all three control-plane nodes at once,
+  with field manager `kubeadm`, 2 minutes after the "upgrade" starts (**source
+  fact**: "fine for about 2 minutes"). **Invention** of the mechanism; the effect
+  (label gone) is a **source fact**.
+- **G11 Mismatch kept.** In the source, calico pods were unhealthy; here
+  calico-node stays Ready with no peers. That is real Calico 3.33 behaviour, and
+  faking unhealthiness would break principle 2. Logged in SPEC fidelity.
+- **G12 Policy requirement in the alert.** The grader requires the policy to be
+  in force at the end, so the alert says so (as inc-001 states the batch
+  matters). **Human judgement**, delegated by the user and decided here.
+- **G13 Leak check vocabulary.** The first pre-fault leak check flagged the Calico
+  operator's ClusterRole (`envoy-gateway-topology-injector`, matched by
+  "inject"). Allowed that exact name; banned terms are unchanged.
+- **G14 Test isolation.** Both incidents have a package named `environment`, so
+  pytest would reuse the first one imported. inc-002's tests load modules by
+  path.
+
+## Dev runs (fast profile, Azure Standard_D4s_v7)
+
+| When | What | Result |
+|---|---|---|
+| 2026-12-28 15:00 | setup | OK in 4m39s (first attempt) |
+| 15:05 | check-healthy | PASS: 601 req, 0 errors, p99 14.3 ms; 5 BGP routes per worker; write 0.08 s; policy enforcing |
+| 15:05 | leak-check (pre-fault) | FAIL, 2 findings (G13), then fixed |
+| 15:05 | trigger + check-symptoms | reproduced: error rate 0.86, same-node OK, cross-node 0 OK, writes 10.07 s |
+| 15:06 | fix fix-selector (20 s; two patches, each waiting on the webhook) + grade | PASS on all 7 checks: 84/84 paths, 2140 cart lines intact |
+| 15:09 | leak-check (post-fault, post-fix) | PASS (155 items) |
+
 ## Needs human judgement
 
-- Is "re-enable the mesh" on its own a valid fix? The brief lists it as valid,
-  but the spike shows it leaves the RR node isolated unless the RR annotation is
-  also removed. Recommendation: grade connectivity between every node pair, plus
-  from the control-plane host network, so mesh-only fails and mesh plus
-  annotation removal passes.
+- Mesh-only as a fix: the user delegated the decision (2026-12-28). Decided:
+  it fails, on measured outcomes. See SPEC "Decision".
+- The policy must be in force at the end: decided here (SPEC).

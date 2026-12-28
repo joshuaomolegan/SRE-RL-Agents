@@ -23,12 +23,15 @@ from common.leakscan import Scanner  # noqa: E402
 BANNED = [r"reddit", r"\bsnoo", r"pi[ _-]?day", r"label[ _-]?remov", r"\bbreak(s|ing)?\b",
           r"\bspike\b"]
 
+# Calico's own object names that happen to contain a banned word.
+ALLOW = [r"envoy-gateway-topology-injector"]
+
 OUR_NAMESPACES = ("storefront", "policy", "monitoring", "ops")
 
 
 def run(kubectl: Callable[..., str], sh: Callable[..., Any], ops: str,
         images: list[str]) -> dict[str, Any]:
-    s = Scanner(banned=BANNED)
+    s = Scanner(banned=BANNED, allow=ALLOW)
     for ns in OUR_NAMESPACES:
         s.k8s_namespace(kubectl, ns)
     for ns in ("calico-system", "kube-system", "tigera-operator"):
