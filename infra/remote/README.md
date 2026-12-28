@@ -15,9 +15,9 @@ Why a VM, not just a remote Docker host:
 **Azure: tested** on 2026-12-26/27 (`Standard_D4s_v7`, NVMe, `eastus`,
 existing resource group): `up`, `wait`, `sync`, `run`, `pull`, `down` all
 worked, and the full inc-001 validation ran there in about 6 h (~$1.20).
-The VM's managed identity has **no role**: the service principal could not
-create role assignments, so the VM cannot deallocate itself when idle. Always run
-`down` / `terraform destroy`.
+On this subscription the VM's managed identity has **no role**, because the
+service principal could not create role assignments. So the VM cannot
+deallocate itself when idle. Always run `down` / `terraform destroy`.
 **AWS: not yet applied.** Only `terraform validate` and `fmt` have run.
 
 ## Size and cost
@@ -40,10 +40,11 @@ about 2 h for the 20 reproduction runs plus 5 h for the 9 full scenarios (standa
   `AWS_*` environment variables
 - **Azure:** service-principal credentials in `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`,
   `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, and an existing resource group
-  `sre-lab-rg` (Terraform reads it and does not create or delete it). The
-  principal needs rights to create role assignments on the VM (Owner or User
-  Access Administrator), so that it can give the VM's managed identity the role
-  it uses to deallocate the VM. The subscription must be
+  `sre-lab-rg` (Terraform reads it and does not create or delete it). For the
+  VM to deallocate itself when idle, the principal also needs rights to create
+  role assignments on the VM (Owner or User Access Administrator), so that it
+  can give the VM's managed identity a role. Without those rights the VM still
+  works, but you must destroy it yourself (see Status). The subscription must be
   registered for the `Microsoft.Network` and `Microsoft.Compute` resource providers
   (`az provider register --namespace Microsoft.Network --wait`, same for Compute);
   a fresh subscription is not registered for them, and apply fails with
@@ -98,14 +99,18 @@ want to look at them in a browser.
 
 - Only port 22 is open, and only to connections from `allowed_cidr`. The kind API server, the
   billing API and Prometheus bind to the VM's loopback or Docker network.
-- **Azure:** the VM has a system-assigned managed identity with the *Virtual
-  Machine Contributor* role on itself. `idle-deallocate.sh` runs from cron every
-  5 min and uses this identity to deallocate the VM after 30 min with no login
-  sessions and load < 0.2.
+- **Azure:** the VM has a system-assigned managed identity. Terraform tries to
+  give it the *Virtual Machine Contributor* role on the VM itself
+  (`azurerm_role_assignment.self_deallocate`), which works only if the service
+  principal can create role assignments. On our tested subscription it could
+  not, so the identity has no role there (see Status). `idle-deallocate.sh` runs
+  from cron every 5 min and uses this identity to deallocate the VM after 30 min
+  with no login sessions and load < 0.2. Without the role, the script runs but
+  cannot deallocate the VM.
   Containers and kind pods can reach the instance metadata service
   (169.254.169.254) by default, so an agent could get a token for this identity.
-  That role allows Run Command on the VM, which gives root on the VM and access
-  to the grader.
+  If the identity has the role, that token allows Run Command on the VM, which
+  gives root on the VM and access to the grader.
   **Before running an untrusted agent**, block the metadata address from
   containers (an iptables rule in `DOCKER-USER`) or narrow the role to
   `Microsoft.Compute/virtualMachines/deallocate/action`. Scripted validation is
