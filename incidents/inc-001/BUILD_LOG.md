@@ -341,3 +341,23 @@ leak check ran only on the fast profile; the resources are the same on both prof
 - incident.yaml: each grader threshold now states its basis; added a
   `validation` block (date, host, counts, wall time, cost).
 - Wrote docs/incident-format.md so incident 2 starts from a stated format.
+
+### 2026-12-28: Pod Security on `billing`, and packed instances
+
+- **Gap in our own boundary:** the responder may create pods in `billing`, and
+  nothing limited what kind. **Chose:** `pod-security.kubernetes.io/enforce:
+  baseline` on the namespace. **Invention** (the source does not cover it).
+  **Verified:** as the responder, a privileged pod with a `hostPath` mount is
+  rejected with the label. With the label removed the same pod ran as root and
+  could see the node's `/etc/kubernetes/admin.conf`, so the hole was real.
+  Converter: yes, as a default for every namespace the responder can create pods in.
+- `SRE_INSTANCE=1..20` runs a separate copy (names, ports, network, run
+  directory). The default run keeps its original names.
+- **Failed assumption:** separate Docker networks were expected to isolate
+  copies. On the Mac (OrbStack) the responder's container reached the API server
+  of a cluster on another network. `infra/remote/firewall.sh` adds explicit
+  rules for the Linux VM. **Those rules have not been run yet.**
+- **Not revalidated:** `reference` passed three times on the fast profile after this
+  change (5/5 checks each), two of them side by side, and the leak check passed
+  on a numbered instance. The 20-run reproduction and the other scenarios date from
+  before it.

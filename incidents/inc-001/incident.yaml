@@ -34,7 +34,8 @@ access:
     ServiceAccount billing/oncall: create/update/patch/delete on pods, services,
     configmaps, deployments, statefulsets, jobs, cronjobs (+ scale); exec, logs,
     port-forward; read events. Namespace `billing` only. No secrets, no nodes,
-    no cluster-scope resources.
+    no cluster-scope resources. Pod Security `baseline` rejects privileged
+    and hostPath pods.
   database: >-
     Postgres superuser via `kubectl exec -n billing postgres-0 -- psql -U postgres`
     (local socket trust auth from the official image).

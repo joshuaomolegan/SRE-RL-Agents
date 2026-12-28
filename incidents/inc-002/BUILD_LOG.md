@@ -146,3 +146,15 @@ the end of the session).
   webhook is unreachable, so every unfixed scenario also fails collateral:
   the policy is silently off while the network is broken.
 - Leak check: PASS before the fault and after the fault and fix (155 items each).
+
+### 2026-12-28: packed instances
+
+- Node names, host ports and the host names in the alert now follow the
+  instance (`SRE_INSTANCE`, common/instance.py). The default run is unchanged.
+- `prepare` bakes a node image that includes Calico's images. The list was read
+  from a running cluster on the VM, not from the operator's documentation.
+- **Failed attempt:** `prepare` worked on the Mac (73 s), but creating the
+  6-node cluster from that image filled the disk (about 4 GB free beforehand) and
+  stopped Docker. Each node gets its own volume, about 0.45 GB before any workload.
+- **Not run yet:** inc-002 as a numbered instance, from setup to grade. It needs
+  a VM; the larger one was refused by an Azure policy (see rl-env-platform/README.md).
