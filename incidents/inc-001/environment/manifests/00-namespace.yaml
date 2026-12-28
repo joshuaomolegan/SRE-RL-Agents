@@ -2,3 +2,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: billing
+  labels:
+    # The responder may create pods here. Without this, a privileged or hostPath
+    # pod would give root on the node, and so on the machine and its neighbours.
+    pod-security.kubernetes.io/enforce: baseline

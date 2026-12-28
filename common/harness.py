@@ -24,6 +24,8 @@ from typing import Any
 import httpx
 import yaml
 
+from common import instance
+
 REPO = Path(__file__).resolve().parents[1]
 
 EXIT_PASS, EXIT_TASK_FAIL, EXIT_INFRA, EXIT_NO_REPRO = 0, 1, 2, 3
@@ -88,7 +90,16 @@ class Harness:
     def __post_init__(self) -> None:
         self.cfg: dict[str, Any] = yaml.safe_load((self.incident_dir / "incident.yaml")
                                                   .read_text())
-        self.runs = REPO / "runs" / self.incident_dir.name
+        # The incident passes its base names; an instance gets its own (common/instance.py).
+        self.base_cluster = self.cluster
+        self.cluster = instance.name(self.cluster)
+        self.ops_container = (instance.name(self.base_cluster) +
+                              self.ops_container.removeprefix(self.base_cluster))
+        self.network = instance.network()
+        root = REPO / "runs"
+        if instance.index():
+            root = root / "instances" / str(instance.index())
+        self.runs = root / self.incident_dir.name
         self.state_dir = self.runs / "current"
         self.state_file = self.state_dir / "state.json"
         self.kubeconfig = self.runs / "admin.kubeconfig"
@@ -108,6 +119,45 @@ class Harness:
 
     def cluster_exists(self) -> bool:
         return self.cluster in sh(["kind", "get", "clusters"], check=False).stdout.decode().split()
+
+    def node_name(self, base: str) -> str:
+        """A node name written for the base cluster, in this instance's cluster."""
+        return self.cluster + base.removeprefix(self.base_cluster)
+
+    def prebaked_image(self) -> str | None:
+        """The node image `prepare` made. Required for instances, unused for the default run."""
+        if not instance.index():
+            return None
+        marker = REPO / "runs" / "cache" / f"node-image-{self.incident_dir.name}.txt"
+        if not marker.exists():
+            raise InfraError(f"no prebaked node image; run `run.py prepare` for {self.runs.name}")
+        return marker.read_text().strip()
+
+    def create_cluster(self, *, image: str, config: Path, wait: str, timeout: float) -> None:
+        cfg = yaml.safe_load(config.read_text())
+        if instance.index():
+            for node in cfg["nodes"]:
+                for m in node.get("extraPortMappings", []):
+                    m["hostPort"] = instance.port(m["hostPort"])
+            # kind otherwise picks a free port and releases it before Docker binds
+            # it, which races when several clusters start together.
+            cfg.setdefault("networking", {})["apiServerPort"] = (
+                instance.API_SERVER_BASE_PORT + instance.index())
+            sh(["docker", "network", "rm", self.network], check=False)
+            sh(["docker", "network", "create", "--subnet", instance.subnet(),
+                "-o", f"com.docker.network.bridge.name={instance.bridge()}", self.network])
+        rendered = self.state_dir / "kind-config.yaml"
+        rendered.write_text(yaml.safe_dump(cfg))
+        sh(["kind", "create", "cluster", "--name", self.cluster, "--image", image,
+            "--config", str(rendered), "--kubeconfig", str(self.kubeconfig), "--wait", wait],
+           timeout=timeout, env={"KIND_EXPERIMENTAL_DOCKER_NETWORK": self.network})
+
+    def delete_cluster(self) -> None:
+        if self.cluster_exists():
+            log(f"deleting kind cluster {self.cluster}")
+            sh(["kind", "delete", "cluster", "--name", self.cluster], timeout=300)
+        if instance.index():
+            sh(["docker", "network", "rm", self.network], check=False)
 
     # -- state
     def load_state(self) -> dict[str, Any]:
@@ -142,7 +192,7 @@ class Harness:
     # -- responder container
     def start_ops_box(self, *, image: str, token: str, context: str,
                       namespace: str | None, alert: Path, memory: str = "256m") -> None:
-        """Start the responder's container on the kind network with a token-only kubeconfig.
+        """Start the responder's container on the cluster's network with a token-only kubeconfig.
 
         No host mounts and no Docker socket (CLAUDE.md agent boundary).
         """
@@ -163,8 +213,8 @@ class Harness:
         kpath = self.state_dir / "oncall.kubeconfig"
         kpath.write_text(yaml.safe_dump(kcfg))
         kpath.chmod(0o600)
-        sh(["docker", "run", "-d", "--name", ops, "--hostname", "oncall", "--network", "kind",
-            "--memory", memory, image])
+        sh(["docker", "run", "-d", "--name", ops, "--hostname", "oncall", "--network", self.network,
+            "--memory", memory, "--pids-limit", "512", image])
         sh(["docker", "exec", "-u", "root", ops, "mkdir", "-p", "/home/oncall/.kube"])
         sh(["docker", "cp", str(kpath), f"{ops}:/home/oncall/.kube/config"])
         sh(["docker", "cp", str(alert), f"{ops}:/home/oncall/ALERT.md"])
@@ -252,6 +302,7 @@ class Steps:
     teardown: StepFn
     leak_check: StepFn
     shell: StepFn
+    prepare: StepFn
     # result files (in state_dir) copied into each repro record
     repro_results: tuple[str, ...] = ("healthy", "symptoms")
 
@@ -362,6 +413,7 @@ def main(h: Harness, steps: Steps, doc: str | None = None) -> int:
     p.add_argument("--label", default="run")
     sub.add_parser("leak-check")
     sub.add_parser("shell")
+    sub.add_parser("prepare", help="build images and the prebaked node image")
     p = sub.add_parser("validate-repro")
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--profile", choices=profiles, default="standard")
@@ -374,6 +426,7 @@ def main(h: Harness, steps: Steps, doc: str | None = None) -> int:
         "setup": steps.setup, "check-healthy": steps.check_healthy, "trigger": steps.trigger,
         "check-symptoms": steps.check_symptoms, "fix": steps.fix, "grade": steps.grade,
         "teardown": steps.teardown, "leak-check": steps.leak_check, "shell": steps.shell,
+        "prepare": steps.prepare,
         "validate-repro": lambda a: validate_repro(h, steps, a),
         "validate-scenarios": lambda a: validate_scenarios(h, steps, a),
     }

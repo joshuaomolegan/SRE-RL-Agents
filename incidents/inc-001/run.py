@@ -34,12 +34,12 @@ sys.path.insert(0, str(ROOT.parents[1]))
 from environment import loadgen, seed  # noqa: E402
 from environment.jobs import migration_job, statements_job  # noqa: E402
 
-from common import harness  # noqa: E402
+from common import harness, nodeimage  # noqa: E402
 from common.harness import InfraError, ReproFailure, log, sh, wait_until  # noqa: E402, F401
 
 H = harness.Harness(ROOT, cluster="sre-lab", ops_container="sre-lab-oncall")
 CFG = H.cfg
-assert CFG["cluster"]["name"] == H.cluster
+assert CFG["cluster"]["name"] == H.base_cluster
 REPO = harness.REPO
 RUNS = H.runs
 STATE_DIR = H.state_dir
@@ -53,6 +53,7 @@ NODE_IMAGE = CFG["versions"]["node_image"]
 API_URL = loadgen.DEFAULT_URL
 EXTERNAL_IMAGES = [CFG["versions"]["postgres"], CFG["versions"]["prometheus"],
                    CFG["versions"]["postgres_exporter"]]
+APP_IMAGES = ["billing:1.4.0", "billing:1.5.0"]
 SEED_SIZE = seed.SeedSize()
 
 kubectl = H.kubectl
@@ -82,6 +83,14 @@ def build_images() -> None:
     sh(["docker", "build", "-q", "-t", "billing:1.5.0", str(app)], timeout=900)
     sh(["docker", "build", "-q", "-t", OPS_IMAGE, str(ROOT / "environment" / "ops")],
        timeout=900)
+
+
+def step_prepare(args: argparse.Namespace) -> int:
+    build_images()
+    tag = nodeimage.bake(NODE_IMAGE, EXTERNAL_IMAGES, APP_IMAGES)
+    nodeimage.marker(ROOT.name).write_text(tag)
+    log(f"node image ready: {tag}")
+    return 0
 
 
 def start_ops_box(state: dict[str, Any]) -> None:
@@ -134,17 +143,18 @@ def step_setup(args: argparse.Namespace) -> int:
     state: dict[str, Any] = {"profile": args.profile, "setup_started": time.time()}
     save_state(state)
 
-    build_images()
+    baked = H.prebaked_image()
+    if not baked:
+        build_images()
     log(f"creating kind cluster {CLUSTER}")
-    sh(["kind", "create", "cluster", "--name", CLUSTER, "--image", NODE_IMAGE,
-        "--config", str(ROOT / "environment" / "kind-config.yaml"),
-        "--kubeconfig", str(KUBECONFIG), "--wait", "180s"], timeout=400)
-    log("loading images into the node")
+    H.create_cluster(image=baked or NODE_IMAGE, wait="180s", timeout=600,
+                     config=ROOT / "environment" / "kind-config.yaml")
     # Only our single-platform builds are side-loaded. Public images are pulled by
     # the node from their registries: `kind load` fails on multi-platform images
     # from Docker's containerd image store ("content digest ... not found").
-    sh(["kind", "load", "docker-image", "--name", CLUSTER, "billing:1.4.0", "billing:1.5.0"],
-       timeout=900)
+    if not baked:
+        log("loading images into the node")
+        sh(["kind", "load", "docker-image", "--name", CLUSTER, *APP_IMAGES], timeout=900)
 
     manifests = ROOT / "environment" / "manifests"
     apply(manifests / "00-namespace.yaml")
@@ -352,9 +362,7 @@ def step_teardown(args: argparse.Namespace) -> int:
         state = json.loads(STATE_FILE.read_text())
         stop_background_load(state)
     H.remove_ops_box()
-    if cluster_exists():
-        log(f"deleting kind cluster {CLUSTER}")
-        sh(["kind", "delete", "cluster", "--name", CLUSTER], timeout=300)
+    H.delete_cluster()
     H.archive_run(getattr(args, "label", None) or "run")
     KUBECONFIG.unlink(missing_ok=True)
     if getattr(args, "images", False):
@@ -385,7 +393,8 @@ def step_leak_check(args: argparse.Namespace) -> int:
 STEPS = harness.Steps(
     setup=step_setup, check_healthy=step_check_healthy, trigger=step_trigger,
     check_symptoms=step_check_symptoms, fix=step_fix, grade=step_grade,
-    teardown=step_teardown, leak_check=step_leak_check, shell=step_shell)
+    teardown=step_teardown, leak_check=step_leak_check, shell=step_shell,
+    prepare=step_prepare)
 
 
 if __name__ == "__main__":

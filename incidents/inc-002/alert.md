@@ -23,8 +23,8 @@ You are in the on-call shell (`oncall`), with:
 
 - `kubectl` (cluster-wide; `kubectl auth can-i --list` shows what you can do),
   `calicoctl`, `curl`, `jq`, `dig`.
-- The API on each worker: `http://shop-worker:30080`, `http://shop-worker2:30080`,
-  `http://shop-worker3:30080`.
-- Prometheus: `http://shop-worker:30090`.
+- The API on each worker: `http://{cluster}-worker:30080`, `http://{cluster}-worker2:30080`,
+  `http://{cluster}-worker3:30080`.
+- Prometheus: `http://{cluster}-worker:30090`.
 
 Restore service, and leave it in a state that stays healthy.

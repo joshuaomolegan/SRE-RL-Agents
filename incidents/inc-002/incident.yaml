@@ -11,6 +11,10 @@ versions:
   kubectl_ops: v1.36.8
   calico: v3.33.1
   tigera_operator: quay.io/tigera/operator:v1.44.1
+  calico_images:             # what the operator deploys; used to prebake the node image
+    - quay.io/calico/calico:v3.33.1
+    - quay.io/calico/node:v3.33.1
+    - quay.io/calico/third-party-cni-plugins:v3.33.1
   calico_manifests:
     # downloaded at setup, verified against these sha256 sums
     v3_projectcalico_org.yaml: 1a9327071c6e7e4f3945ec65b7cc519bfff6e4fec5bbbebce3eb21e5073b5917

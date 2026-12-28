@@ -36,23 +36,24 @@ sys.path.insert(0, str(ROOT.parents[1]))
 
 from environment import loadgen  # noqa: E402
 
-from common import harness  # noqa: E402
+from common import harness, nodeimage  # noqa: E402
 from common.harness import InfraError, ReproFailure, log, sh, wait_until  # noqa: E402
 
 H = harness.Harness(ROOT, cluster="shop", ops_container="shop-oncall")
 CFG = H.cfg
 STATE_DIR = H.state_dir
-CP_NODES: list[str] = CFG["cluster"]["control_plane_nodes"]
-WORKERS: list[str] = CFG["cluster"]["workers"]
+CP_NODES = [H.node_name(n) for n in CFG["cluster"]["control_plane_nodes"]]
+WORKERS = [H.node_name(n) for n in CFG["cluster"]["workers"]]
 NODES = CP_NODES + WORKERS
 V = CFG["versions"]
 CALICO_URL = f"https://raw.githubusercontent.com/projectcalico/calico/{V['calico']}/manifests"
-CALICO_CACHE = H.runs.parent / "cache" / f"calico-{V['calico']}"
+CALICO_CACHE = nodeimage.CACHE / f"calico-{V['calico']}"
 MANIFESTS = ROOT / "environment" / "manifests"
 IMAGES = {"storefront:2.3.0": ROOT / "environment" / "app",
           "admission-policy:1.2.0": ROOT / "environment" / "policy",
           "oncall-shell:2": ROOT / "environment" / "ops"}
 OPS_IMAGE = "oncall-shell:2"
+APP_IMAGES = ["storefront:2.3.0", "admission-policy:1.2.0"]
 LEGACY_LABEL = "node-role.kubernetes.io/master"
 RR_ANNOTATION = "projectcalico.org/RouteReflectorClusterID"
 N_PRODUCTS = loadgen.N_PRODUCTS
@@ -124,6 +125,17 @@ def build_images() -> None:
     log("building images")
     for tag, ctx in IMAGES.items():
         sh(["docker", "build", "-q", "-t", tag, str(ctx)], timeout=900)
+
+
+def step_prepare(args: argparse.Namespace) -> int:
+    for name in V["calico_manifests"]:
+        calico_manifest(name)
+    build_images()
+    tag = nodeimage.bake(V["node_image"], [V["redis"], V["prometheus"], V["probe"],
+                                           V["tigera_operator"], *V["calico_images"]], APP_IMAGES)
+    nodeimage.marker(ROOT.name).write_text(tag)
+    log(f"node image ready: {tag}")
+    return 0
 
 
 def calico_manifest(name: str) -> Path:
@@ -208,12 +220,13 @@ def step_setup(args: argparse.Namespace) -> int:
 
     crds, operator = calico_manifest("v3_projectcalico_org.yaml"), \
         calico_manifest("tigera-operator.yaml")
-    build_images()
+    baked = H.prebaked_image()
+    if not baked:
+        build_images()
     log(f"creating kind cluster {H.cluster} (3 control-plane, 3 workers, no CNI)")
     # --wait 0s: nodes stay NotReady until Calico is installed.
-    sh(["kind", "create", "cluster", "--name", H.cluster, "--image", V["node_image"],
-        "--config", str(ROOT / "environment" / "kind-config.yaml"),
-        "--kubeconfig", str(H.kubeconfig), "--wait", "0s"], timeout=600)
+    H.create_cluster(image=baked or V["node_image"], wait="0s", timeout=900,
+                     config=ROOT / "environment" / "kind-config.yaml")
     got = sorted(kubectl("get", "nodes", "-o", "jsonpath={.items[*].metadata.name}").split())
     if got != sorted(NODES):
         raise InfraError(f"unexpected node names {got}")
@@ -243,9 +256,9 @@ def step_setup(args: argparse.Namespace) -> int:
     kubectl("patch", "felixconfiguration", "default", "--type", "merge",
             "-p", '{"spec":{"prometheusMetricsEnabled":true}}')
 
-    log("loading images into the nodes")
-    sh(["kind", "load", "docker-image", "--name", H.cluster, "storefront:2.3.0",
-        "admission-policy:1.2.0"], timeout=900)
+    if not baked:
+        log("loading images into the nodes")
+        sh(["kind", "load", "docker-image", "--name", H.cluster, *APP_IMAGES], timeout=900)
 
     log("admission policy")
     ca, crt, key = make_policy_tls()
@@ -282,7 +295,7 @@ def step_setup(args: argparse.Namespace) -> int:
     state.update(upgrade_at=upgrade_at.isoformat(), fire_at=fire_at.isoformat(),
                  setup_finished=time.time())
     alert = (ROOT / "alert.md").read_text().format(
-        upgrade_utc=upgrade_at.strftime("%H:%M UTC"),
+        cluster=H.cluster, upgrade_utc=upgrade_at.strftime("%H:%M UTC"),
         fired_utc=(fire_at + dt.timedelta(minutes=1)).strftime("%H:%M UTC"))
     (STATE_DIR / "alert.md").write_text(alert)
     token = kubectl("create", "token", "oncall", "-n", "ops", "--duration", "8h").strip()
@@ -405,9 +418,7 @@ def step_teardown(args: argparse.Namespace) -> int:
     if H.state_file.exists():
         stop_background_load(json.loads(H.state_file.read_text()))
     H.remove_ops_box()
-    if H.cluster_exists():
-        log(f"deleting kind cluster {H.cluster}")
-        sh(["kind", "delete", "cluster", "--name", H.cluster], timeout=300)
+    H.delete_cluster()
     shutil.rmtree(STATE_DIR / "policy-tls", ignore_errors=True)
     H.archive_run(getattr(args, "label", None) or "run")
     H.kubeconfig.unlink(missing_ok=True)
@@ -431,7 +442,8 @@ def step_leak_check(args: argparse.Namespace) -> int:
 STEPS = harness.Steps(
     setup=step_setup, check_healthy=step_check_healthy, trigger=step_trigger,
     check_symptoms=step_check_symptoms, fix=step_fix, grade=step_grade,
-    teardown=step_teardown, leak_check=step_leak_check, shell=lambda a: H.shell())
+    teardown=step_teardown, leak_check=step_leak_check, shell=lambda a: H.shell(),
+    prepare=step_prepare)
 
 
 if __name__ == "__main__":

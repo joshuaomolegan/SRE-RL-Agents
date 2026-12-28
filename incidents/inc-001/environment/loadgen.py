@@ -21,9 +21,9 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from common import openloop  # noqa: E402
+from common import instance, openloop  # noqa: E402
 
-DEFAULT_URL = "http://127.0.0.1:30080"
+DEFAULT_URL = f"http://127.0.0.1:{instance.port(30080)}"
 CLIENT_TIMEOUT_S = 5.0
 WRITE_FRACTION = 0.3
 

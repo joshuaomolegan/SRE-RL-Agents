@@ -23,9 +23,9 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from common import openloop  # noqa: E402
+from common import instance, openloop  # noqa: E402
 
-PORTS = (30081, 30082, 30083)
+PORTS = tuple(instance.port(p) for p in (30081, 30082, 30083))
 HOST = "127.0.0.1"
 CLIENT_TIMEOUT_S = 5.0
 WRITE_FRACTION = 0.2
