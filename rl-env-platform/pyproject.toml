@@ -1,0 +1,29 @@
+[project]
+name = "sre-rl"
+version = "0.1.0"
+description = "RL layer over the SRE incident environments: rollout service, Harbor adapters, verl loop"
+requires-python = ">=3.12"
+dependencies = [
+    "harbor==0.32.0",
+    "httpx==0.29.0",
+    "pyyaml==6.0.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["sre_rl"]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

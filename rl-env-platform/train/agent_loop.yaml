@@ -1,0 +1,3 @@
+# actor_rollout_ref.rollout.agent.agent_loop_config_path
+- name: sre_incident
+  _target_: sre_rl.verl_loop.IncidentAgentLoop

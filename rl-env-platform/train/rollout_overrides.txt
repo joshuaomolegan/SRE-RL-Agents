@@ -1,0 +1,12 @@
+# verl settings that shape a rollout. run_grpo.sh and cpu_rollout.py both read
+# this file, so the CPU check exercises what training uses.
+data.max_prompt_length=4096
+data.max_response_length=16384
++data.apply_chat_template_kwargs.enable_thinking=False
+actor_rollout_ref.rollout.agent.default_agent_loop=sre_incident
+actor_rollout_ref.rollout.multi_turn.enable=True
+actor_rollout_ref.rollout.multi_turn.format=hermes
+actor_rollout_ref.rollout.multi_turn.max_assistant_turns=30
+actor_rollout_ref.rollout.multi_turn.max_parallel_calls=1
+actor_rollout_ref.rollout.multi_turn.max_tool_response_length=4000
+actor_rollout_ref.rollout.calculate_log_probs=True
