@@ -118,3 +118,31 @@ in total; images 1.3 GB.
 - Mesh-only as a fix: the user delegated the decision (2026-12-28). Decided:
   it fails, on measured outcomes. See SPEC "Decision".
 - The policy must be in force at the end: decided here (SPEC).
+
+### 2026-12-28: fast-profile scenario matrix
+
+Raw data: VM `runs/inc-002/validation/scenarios-fast-*.jsonl` (pulled back at
+the end of the session).
+
+- Pass, all 7 checks: fix-selector, restore-label, mesh-and-unreflect
+  (84/84 paths, 0 lost cart lines).
+- Failed as intended: do-nothing, mesh-only (27/84 paths: worker-to-worker
+  only; control_plane fails because writes still wait on the webhook),
+  restart-coredns, delete-webhook-only (control_plane *passes*, since the
+  timeouts stop as in the source, but connectivity and recovery fail),
+  restart-calico, restart-app.
+- **Harness bug, fixed:** restart-calico and restart-app first ended as infra
+  errors. Their `rollout status` waits (600 s, 300 s) outlived the 4-minute
+  fast time limit, because under the fault every pod create waits on the webhook
+  timeout and a 6-node DaemonSet rollout takes minutes. The harness then hit its
+  own subprocess timeout. A responder that overruns should be stopped at the
+  limit and graded, not reported as broken infrastructure. Now `run_fix`
+  wraps the script in `timeout` (exit 124) and grades normally; the scripts bound
+  their waits by `$AGENT_DEADLINE`. Both reruns failed as intended. inc-001
+  `reference` was rerun on the fixed harness: PASS.
+- Observed, from the real fault: probe pods take ~87 s to become Ready under the
+  fault, against ~9 s healthy (the source's "pods slow to start"). And with
+  `failurePolicy: Ignore`, a pod with an unpinned image is *admitted* while the
+  webhook is unreachable, so every unfixed scenario also fails collateral:
+  the policy is silently off while the network is broken.
+- Leak check: PASS before the fault and after the fault and fix (155 items each).

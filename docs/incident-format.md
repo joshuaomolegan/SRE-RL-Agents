@@ -54,6 +54,9 @@ An infra error is never a task score.
   script from stdin (inc-001 BUILD_LOG, 2026-12-27).
 - The script must print a completion marker after its last line. A missing
   marker is an infra error, not a task result.
+- The script is stopped at the profile's time limit, as an agent would be, and
+  the run is still graded (exit 124; `time_limit` records it). Scripts that wait
+  on rollouts should bound the wait by `$AGENT_DEADLINE` (inc-002 BUILD_LOG).
 
 ## Grader output
 
