@@ -9,10 +9,6 @@ fault that caused the incident. It then gives an agent operator access through a
 on-call shell and grades the result by checking the state of the system. The logs,
 metrics and errors the agent sees come from the real fault. None of them are faked.
 
-The long-term goal is an agent that turns public postmortems into environments like
-these automatically. This repository is the first step: a few incidents built by
-hand, to learn what such a converter would have to produce.
-
 ## Incidents
 
 | Id | Based on | What happens | Status |
