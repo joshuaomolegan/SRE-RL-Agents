@@ -1,6 +1,8 @@
 # inc-002 build log (hidden)
 
-Format: docs/incident-format.md. Status: **built; fast-profile dev run passed; validation pending.**
+Format: docs/incident-format.md. Status: **validated on the standard profile, 2026-12-28
+(20/20 reproductions, 9/9 scenarios), on commit 9105d8f.** Not rerun since packed
+instances were added.
 
 ## Source status
 
@@ -158,3 +160,51 @@ the end of the session).
   stopped Docker. Each node gets its own volume, about 0.45 GB before any workload.
 - **Not run yet:** inc-002 as a numbered instance, from setup to grade. It needs
   a VM; the larger one was refused by an Azure policy (see rl-env-platform/README.md).
+
+### 2026-12-28: standard-profile validation (recorded 2027-01-01)
+
+These runs finished on the VM at 23:04 UTC but were not copied back or logged
+until 2027-01-01. Raw data: `runs/remote-azure/inc-002/validation/`
+(`repro-standard-20261228-174704.jsonl`, `scenarios-standard-20261228-200929.jsonl`)
+and `runs/remote-azure/home/batch2.log`. The code on the VM matched commit
+9105d8f.
+
+- **Reproduction:** 20 of 20 fresh runs, error rate 82-100 % under the fault.
+- **Valid fixes:** fix-selector, restore-label and mesh-and-unreflect each passed
+  every check, with 84/84 paths and no soak window over the limits.
+- **Wrong fixes:** all six failed on the intended checks.
+
+| Scenario | Paths OK | Slowest API write | Checks that failed |
+|---|---|---|---|
+| do-nothing | 7/84 | 10.08 s | recovery, connectivity, control_plane, durability, collateral |
+| mesh-only | 18/84 | 10.08 s | same five |
+| restart-calico | 8/84 | 10.08 s | same five |
+| restart-coredns | 8/84 | 10.08 s | same five |
+| restart-app | 7/84 | 10.08 s | same five |
+| delete-webhook-only | 7/84 | 0.10 s | the same, except control_plane, which passes |
+
+- mesh-only got 27/84 paths on the fast profile and 18/84 here. Both fail; the
+  cause of the difference has not been investigated.
+- **Leak check:** passed on the fast profile only, before and after the fault. The
+  resources are the same on both profiles.
+- **Not revalidated:** packed-instance support (5d79f48) later changed how the
+  harness creates the cluster and the responder's container. The grader, trigger,
+  fixes and manifests did not change, and the default run is meant to behave as
+  before, but inc-002 has not been run since.
+- **Not measured:** memory for the 6-node cluster. `incident.yaml` still has an estimate.
+- **VM left running:** it sat idle from 2026-12-28 23:04 until it was destroyed on
+  2027-01-01. It cannot deallocate itself on this subscription.
+
+## Thresholds
+
+Reviewed 2027-01-01 against 42 healthy checks (29 standard, 13 fast), from
+`runs/remote-azure/inc-002/baselines.jsonl`. **No value changed**: each one is well
+above the healthy range and below what the fault produces.
+
+| Measure | Healthy | Under the fault | Limit (recovery / soak) |
+|---|---|---|---|
+| Error rate | 0 in every check | 82-100 % | 1 % / 2 % |
+| p99 latency | median 11.4 ms, max 15 ms | 2-5 s | 0.5 s / 1.0 s |
+| API write | 0.07-0.11 s | 10.08 s | 3.0 s |
+
+After the three valid fixes, recovery p99 was 15.4-17.1 ms.

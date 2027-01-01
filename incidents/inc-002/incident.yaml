@@ -63,15 +63,17 @@ load:
   probe_rps: 30
 
 grader:
-  # PROVISIONAL until healthy baselines are measured on the VM (BUILD_LOG).
+  # Each threshold names its basis. Baseline = 42 healthy checks on Azure
+  # Standard_D4s_v7, 2026-12-28: 0 errors, p99 median 11.4 ms, max 15 ms, API
+  # write at most 0.11 s. Details in BUILD_LOG "Thresholds".
   recovery_grace_s: 20        # choice: routes reconverge in ~4-8 s (spike); kube-proxy and pools settle
   recovery_window_s: 30       # choice: 900 requests at 30 rps
-  max_error_rate: 0.01        # provisional
-  max_p99_s: 0.5              # provisional
+  max_error_rate: 0.01        # baseline 0; 1 % allows for single transient errors
+  max_p99_s: 0.5              # ~33x worst baseline p99; the fault gives 2-5 s
   soak_window_s: 10           # choice
-  soak_max_error_rate: 0.02   # provisional
-  soak_max_p99_s: 1.0         # provisional
-  max_write_latency_s: 3.0    # provisional; an unreachable webhook costs its full 10 s timeout
+  soak_max_error_rate: 0.02   # baseline 0; looser than recovery because windows are smaller
+  soak_max_p99_s: 1.0         # ~67x worst baseline p99; below the fault's 2-5 s
+  max_write_latency_s: 3.0    # ~27x worst baseline write; an unreachable webhook costs its full 10 s timeout
   probe_ready_timeout_s: 180  # choice: new probe pods on every node must start within this
 
 scenarios:
@@ -85,4 +87,11 @@ scenarios:
   restart-app:         {path: negative/restart-app.sh,         expect: fail, fails_on: [recovery, connectivity]}
   delete-webhook-only: {path: negative/delete-webhook-only.sh, expect: fail, fails_on: [recovery, connectivity]}
 
-validation: {}  # not yet validated
+validation:
+  # Ran on commit 9105d8f, before packed instances were added (see BUILD_LOG).
+  date: 2026-12-28
+  host: Azure Standard_D4s_v7 (4 vCPU, 16 GiB), eastus
+  profile: standard
+  repro: {runs: 20, reproduced: 20, wall_h: 2.4}
+  scenarios: {count: 9, as_expected: 9, wall_h: 2.9}
+  cost_usd: 1.10            # estimate: ~5.3 h at ~$0.20/h, these two runs only

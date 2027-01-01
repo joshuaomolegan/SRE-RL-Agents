@@ -141,4 +141,4 @@ the batch run matters. A responder may delete the webhook and restore it later.
   unpinned images; web 3/3, catalog 3/3, redis 1/1.
 - **time_limit:** the responder finished within the profile's limit.
 
-Thresholds: see incident.yaml. They are provisional until baselines are measured (see BUILD_LOG).
+Thresholds: see incident.yaml. Each one names the healthy baseline it is based on (see BUILD_LOG "Thresholds").
