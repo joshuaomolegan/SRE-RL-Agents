@@ -118,7 +118,8 @@ Thresholds come from measured healthy baselines (see BUILD_LOG "Thresholds").
    may remain on `accounts` at the end.
 3. **statements_run:** the original run's row is `complete`, finished by the
    deadline, and every statement equals totals recomputed on the host from the
-   deterministic seed.
+   deterministic seed. A replacement run does not count, even if it finishes on
+   time; the alert states this (BUILD_LOG G11).
 4. **data_integrity:** seed rows intact (counts and sums), every payment the
    API acknowledged (HTTP 201 seen by the load generator) is present and
    unchanged, and each account's balance equals its seed balance plus its live

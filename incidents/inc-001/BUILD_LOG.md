@@ -157,14 +157,16 @@ Source: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-p
 - **Chose:** standard profile: run ~27 min, deadline 40 min after start,
   trigger 90 s after start, agent limit 15 min. When the agent's time limit runs
   out, about 10 min of the run remain, so doing nothing cannot pass by waiting. The deadline leaves
-  13 min of slack for a correct fix, but a restarted run (27 min) cannot make it.
+  13 min of slack for a correct fix.
   The fast profile has the same shape with a 7-min run, a 12-min deadline and
   a 3-min agent limit.
 - **Why:** the deadline turns "the batch matters" into an outcome the grader
-  can check, rather than a rule about which commands are allowed.
+  can check. The deadline alone does not rule out a rerun, so the alert also
+  says that this run must be the one that completes (corrected 2027-01-01, below).
 - **Tag:** invention.
-- **Converter?** Yes, given the rule "remaining self-heal time > agent limit;
-  rerun time > deadline slack".
+- **Converter?** Partly. The rule "remaining self-heal time > agent limit" is
+  mechanical. Whether a rerun is acceptable needs human judgement, and the
+  alert must state the answer.
 
 ## Thresholds
 
@@ -361,3 +363,23 @@ leak check ran only on the fast profile; the resources are the same on both prof
   change (5/5 checks each), two of them side by side, and the leak check passed
   on a numbered instance. The 20-run reproduction and the other scenarios date from
   before it.
+
+### 2027-01-01: the alert made a false claim about restarting the run
+
+- **Found:** the alert said that a run stopped or restarted "now" would miss the
+  deadline, and G11 said a restarted run "cannot make it". Neither is true early
+  in the incident. The run takes about 27 min and the deadline is 40 min after it
+  starts, so a rerun started in the first 13 min finishes on time. The fault
+  fires at 90 s. This comes from the timings; no rerun was tried.
+- **Why it mattered:** the grader checks only the original run. An agent could
+  have produced a correct rerun on time and failed a rule it was never told.
+- **Chose:** the alert now says that this run must be the one that completes and
+  must not be stopped, restarted or replaced. **Invention.** Human judgement: the
+  user approved it, because it changes what the incident teaches. Protecting the
+  run is now a stated rule, not something to infer from the deadline.
+- **Rejected:** a tighter deadline, because an agent could rerun the job with a
+  shorter pause between chunks and still finish in time. Also rejected: accepting
+  a rerun, because killing the batch would become a valid fix.
+- **Validation:** timings, grader and scripts are unchanged, and the scripted
+  fixes do not read the alert, so their results still apply. Nothing was rerun.
+  Agent rollouts from before this date saw the old wording.
