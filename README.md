@@ -29,8 +29,9 @@ and what we chose to do about it.
 reproduced in 20 of 20 fresh runs, and all 9 scripted fix scenarios (valid fixes and
 wrong ones) produced the expected grade.
 
-**inc-002** has run end to end once on the fast profile. Its 20-run and scenario
-validation has not been done, and its `incident.yaml` says so.
+**inc-002** was validated on 2026-12-28, on an Azure VM. The fault reproduced in
+20 of 20 runs, and all 9 scenarios gave the expected result. It has not been rerun
+since support for several copies on one machine was added.
 
 ## How an incident runs
 
